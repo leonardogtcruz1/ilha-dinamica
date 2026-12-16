@@ -47,6 +47,7 @@ final class IslandCoordinator: ObservableObject {
     let weather: WeatherService
     let recorder: ScreenRecorderService
     let calls: CallMonitorService
+    let claude: ClaudeCodeMonitorService
     let extraWidgets: ExtraWidgetsService
 
     weak var panel: IslandPanel?
@@ -83,6 +84,7 @@ final class IslandCoordinator: ObservableObject {
         weather: WeatherService,
         recorder: ScreenRecorderService,
         calls: CallMonitorService,
+        claude: ClaudeCodeMonitorService,
         extraWidgets: ExtraWidgetsService
     ) {
         self.settings = settings
@@ -99,6 +101,7 @@ final class IslandCoordinator: ObservableObject {
         self.weather = weather
         self.recorder = recorder
         self.calls = calls
+        self.claude = claude
         self.extraWidgets = extraWidgets
         self.geometry = NotchGeometry.current()
         self.isShowingPresetHome = settings.layoutPreset.hasHomeDashboard
@@ -147,6 +150,16 @@ final class IslandCoordinator: ObservableObject {
                     )
                 } else {
                     return CGSize(width: 416, height: 86)
+                }
+            }
+            if event.kind.isClaudeAlert {
+                if geometry.hasNotch {
+                    return CGSize(
+                        width: max(geometry.notchWidth + 248, 438),
+                        height: max(geometry.notchHeight + 74, 110)
+                    )
+                } else {
+                    return CGSize(width: 420, height: 82)
                 }
             }
             if case .bluetoothConnected(_, _, _, let left, let right, let box, _, _) = event.kind {
@@ -202,9 +215,15 @@ final class IslandCoordinator: ObservableObject {
                     height: 384 + liveBannerExtra
                 )
             }
+            let claudeExtraHeight: CGFloat = (
+                !isShowingPresetHome
+                && !isMirrorOpen
+                && !isWeatherOpen
+                && activeTab == .claudeCode
+            ) ? 96 : 0
             return CGSize(
                 width: preset.expandedWidth,
-                height: max(geometry.notchHeight + (preset.expandedBaseHeight - 32), preset.expandedBaseHeight) + liveBannerExtra
+                height: max(geometry.notchHeight + (preset.expandedBaseHeight - 32), preset.expandedBaseHeight) + liveBannerExtra + claudeExtraHeight
             )
         }
     }
@@ -214,7 +233,8 @@ final class IslandCoordinator: ObservableObject {
         let pomodoroActive = settings.enablePomodoroModule && pomodoro.isRunning
         let batteryActive = settings.enableBatteryModule && (battery.isCharging || battery.percentage <= 20)
         let micActive = audio.isMicMuted
-        return recorder.isRecording || calls.isInActiveCall || musicActive || pomodoroActive || batteryActive || micActive
+        let claudeActive = settings.isTabEnabled(.claudeCode) && (claude.attentionCount > 0 || claude.workingCount > 0)
+        return recorder.isRecording || calls.isInActiveCall || claudeActive || musicActive || pomodoroActive || batteryActive || micActive
     }
 
     var restingMode: IslandMode {
@@ -268,6 +288,9 @@ final class IslandCoordinator: ObservableObject {
         withAnimation(settings.expandSpring) {
             mode = .expanded
         }
+        if !isShowingPresetHome && !isMirrorOpen && !isWeatherOpen && activeTab == .claudeCode && claude.activeSubtab == .usage {
+            claude.refreshLocalUsage(force: false)
+        }
         syncPanelKeyFocus()
     }
 
@@ -319,6 +342,9 @@ final class IslandCoordinator: ObservableObject {
         withAnimation(settings.sizeSpring) {
             isShowingPresetHome = false
             activeTab = tab
+        }
+        if tab == .claudeCode && claude.activeSubtab == .usage {
+            claude.refreshLocalUsage(force: false)
         }
     }
 
@@ -658,6 +684,16 @@ final class IslandCoordinator: ObservableObject {
         }
     }
 
+    func dismissToast() {
+        if case .toast = mode {
+            toastDismissTask?.cancel()
+            toastDismissTask = nil
+            withAnimation(settings.collapseSpring) {
+                mode = restingMode
+            }
+        }
+    }
+
     private func scheduleToastDismiss(for eventID: UUID, after delaySeconds: TimeInterval) {
         toastDismissTask?.cancel()
         toastDismissTask = Task { [weak self] in
@@ -699,6 +735,9 @@ final class IslandCoordinator: ObservableObject {
     }
 
     private func smartDefaultTab() -> IslandTab {
+        if settings.isTabEnabled(.claudeCode) && claude.urgentCount > 0 {
+            return .claudeCode
+        }
         if settings.enabledTabs.contains(activeTab) {
             if activeTab == .music && !music.hasTrack && pomodoro.isRunning && settings.enablePomodoroModule {
                 return .pomodoro
@@ -731,6 +770,13 @@ final class IslandCoordinator: ObservableObject {
                     self.objectWillChange.send()
                 }
                 self.syncRestingMode(animated: true)
+            }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest(claude.$sessions, claude.$pending)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in
+                self?.syncRestingMode(animated: true)
             }
             .store(in: &cancellables)
 

@@ -8,6 +8,7 @@ struct SettingsView: View {
     @ObservedObject var weather: WeatherService
     @ObservedObject var mediaKeys: MediaKeyInterceptor
     @ObservedObject var calls: CallMonitorService
+    @ObservedObject var claude: ClaudeCodeMonitorService
 
     var body: some View {
         Form {
@@ -124,6 +125,18 @@ struct SettingsView: View {
                     }
                     .controlSize(.small)
                 }
+                HStack {
+                    Toggle("Alertas de Claude Code e Gemini (conclusão e perguntas)", isOn: $settings.showClaudeAlerts)
+                    Spacer()
+                    Button("Testar") {
+                        claude.triggerPreviewNotification(finished: true, source: .antigravity)
+                    }
+                    .controlSize(.small)
+                }
+                if settings.showClaudeAlerts {
+                    Toggle("Som ao receber alerta de agentes", isOn: $settings.claudeAlertSound)
+                }
+                Toggle("Interceptar comandos run_command do Antigravity", isOn: $settings.agyInterceptCommands)
                 Toggle("Lembrete de reuniões (5 min antes)", isOn: $settings.showMeetingToasts)
                 Toggle("Aviso ao trocar de música", isOn: $settings.showTrackChangeToast)
                 Toggle("Avisos de bateria e carregador", isOn: $settings.showBatteryToasts)

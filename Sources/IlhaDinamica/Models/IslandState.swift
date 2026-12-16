@@ -73,6 +73,7 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
     case batteries
     case ambientSound
     case worldClock
+    case claudeCode
 
     static let defaultEnabledTabs: [IslandTab] = [
         .music, .pomodoro, .shelf, .clipboard, .calendar, .notes, .audio, .system
@@ -83,7 +84,7 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
     }
 
     var requiresKeyboardFocus: Bool {
-        self == .notes || self == .calculator || self == .qrCode
+        self == .notes || self == .calculator || self == .qrCode || self == .claudeCode
     }
 
     var id: String { rawValue }
@@ -128,6 +129,8 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
             return "Ambiente"
         case .worldClock:
             return "Relógios"
+        case .claudeCode:
+            return "Agentes"
         }
     }
 
@@ -171,6 +174,8 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
             return "waveform.path"
         case .worldClock:
             return "globe.americas.fill"
+        case .claudeCode:
+            return "terminal.fill"
         }
     }
 
@@ -214,6 +219,8 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
             return "Chuva, ruído marrom e sons de foco"
         case .worldClock:
             return "Fusos horários e diferença entre cidades"
+        case .claudeCode:
+            return "Sessões ao vivo, alertas e tokens de Claude Code & Gemini"
         }
     }
 
@@ -221,7 +228,7 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
         switch self {
         case .music:
             return "Mídia"
-        case .pomodoro, .clipboard, .calendar, .notes, .launcher:
+        case .pomodoro, .clipboard, .calendar, .notes, .launcher, .claudeCode:
             return "Produtividade"
         case .shelf:
             return "Arquivos"
@@ -278,6 +285,8 @@ enum IslandTab: String, CaseIterable, Identifiable, Equatable {
             return Color(red: 0.56, green: 0.50, blue: 1.0)
         case .worldClock:
             return Color(red: 0.26, green: 0.78, blue: 0.96)
+        case .claudeCode:
+            return Color(red: 0.85, green: 0.47, blue: 0.34)
         }
     }
 }
@@ -317,6 +326,23 @@ enum ToastKind: Equatable {
         isVideo: Bool,
         canControlButtons: Bool
     )
+    case claudeNeedsAttention(
+        sessionId: String,
+        requestId: UUID?,
+        sourceName: String,
+        isAntigravity: Bool,
+        projectName: String,
+        kindLabel: String,
+        summary: String,
+        canQuickApprove: Bool
+    )
+    case claudeTurnFinished(
+        sessionId: String,
+        sourceName: String,
+        isAntigravity: Bool,
+        projectName: String,
+        summary: String
+    )
 
     var isQuickHUD: Bool {
         switch self {
@@ -341,8 +367,17 @@ enum ToastKind: Equatable {
         return false
     }
 
+    var isClaudeAlert: Bool {
+        switch self {
+        case .claudeNeedsAttention, .claudeTurnFinished:
+            return true
+        default:
+            return false
+        }
+    }
+
     var blocksTapToExpand: Bool {
-        isInteractiveControlHUD || isIncomingCall
+        isInteractiveControlHUD || isIncomingCall || isClaudeAlert
     }
 }
 

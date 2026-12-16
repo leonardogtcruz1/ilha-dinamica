@@ -8,6 +8,7 @@ struct ToastIslandView: View {
     @ObservedObject var battery: BatteryService
     @ObservedObject var audio: AudioControlService
     @ObservedObject var calls: CallMonitorService
+    @ObservedObject var claude: ClaudeCodeMonitorService
     @ObservedObject var coordinator: IslandCoordinator
     @ObservedObject var settings: SettingsStore
 
@@ -58,6 +59,40 @@ struct ToastIslandView: View {
                     batteryCase: batteryCase,
                     batteryMain: batteryMain,
                     iconName: iconName
+                )
+            } else if case .claudeNeedsAttention(
+                let sessionId,
+                let requestId,
+                let sourceName,
+                let isAntigravity,
+                let projectName,
+                let kindLabel,
+                let summary,
+                let canQuickApprove
+            ) = event.kind {
+                claudeAttentionCard(
+                    sessionId: sessionId,
+                    requestId: requestId,
+                    sourceName: sourceName,
+                    isAntigravity: isAntigravity,
+                    projectName: projectName,
+                    kindLabel: kindLabel,
+                    summary: summary,
+                    canQuickApprove: canQuickApprove
+                )
+            } else if case .claudeTurnFinished(
+                let sessionId,
+                let sourceName,
+                let isAntigravity,
+                let projectName,
+                let summary
+            ) = event.kind {
+                claudeFinishedCard(
+                    sessionId: sessionId,
+                    sourceName: sourceName,
+                    isAntigravity: isAntigravity,
+                    projectName: projectName,
+                    summary: summary
                 )
             } else {
                 standardBannerRow
@@ -234,6 +269,203 @@ struct ToastIslandView: View {
                 }
                 .buttonStyle(.plain)
                 .help(canControlButtons ? "Atender" : "Abrir chamada")
+            }
+        }
+        .padding(.horizontal, geometry.hasNotch ? 22 : 18)
+        .frame(maxHeight: .infinity)
+        .textSelection(.disabled)
+    }
+
+    private func claudeAttentionCard(
+        sessionId: String,
+        requestId: UUID?,
+        sourceName: String,
+        isAntigravity: Bool,
+        projectName: String,
+        kindLabel: String,
+        summary: String,
+        canQuickApprove: Bool
+    ) -> some View {
+        let tint = kindLabel == "Pergunta"
+            ? Color(red: 1.0, green: 0.74, blue: 0.24)
+            : Color(red: 1.0, green: 0.42, blue: 0.40)
+        let emerald = Color(red: 0.22, green: 0.90, blue: 0.52)
+
+        return HStack(spacing: 11) {
+            TimelineView(.animation(minimumInterval: 0.14)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.45 + 0.55 * ((sin(t * 4.2) + 1.0) * 0.5)
+                ZStack {
+                    Circle()
+                        .stroke(tint.opacity(0.35 * pulse), lineWidth: 1.8)
+                        .frame(width: 40, height: 40)
+                    Circle()
+                        .fill(tint.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: kindLabel == "Pergunta" ? "questionmark.circle.fill" : (kindLabel == "Plano" ? "doc.text.magnifyingglass" : "hand.raised.fill"))
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(tint)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text("\(sourceName.uppercased()) • \(projectName.uppercased())")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(0.45)
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+
+                    Text(kindLabel)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(tint.opacity(0.18), in: Capsule())
+                }
+
+                Text(summary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if canQuickApprove, let reqId = requestId {
+                    Button {
+                        claude.quickDeny(requestId: reqId)
+                        coordinator.dismissToast()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(tint)
+                            .frame(width: 28, height: 28)
+                            .background(tint.opacity(0.18), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Negar")
+
+                    Button {
+                        claude.quickAllow(requestId: reqId)
+                        coordinator.dismissToast()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(Color(red: 0.03, green: 0.14, blue: 0.06))
+                            .frame(width: 28, height: 28)
+                            .background(emerald, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Permitir")
+                } else {
+                    Button {
+                        coordinator.expand(tab: .claudeCode)
+                    } label: {
+                        Text("Responder")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(tint, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    if isAntigravity {
+                        claude.focusAntigravity()
+                    } else {
+                        claude.focusTerminal(for: sessionId)
+                    }
+                    coordinator.dismissToast()
+                } label: {
+                    Image(systemName: isAntigravity ? "sparkles" : "terminal")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.11), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help(isAntigravity ? "Abrir Antigravity" : "Abrir terminal")
+            }
+        }
+        .padding(.horizontal, geometry.hasNotch ? 22 : 18)
+        .frame(maxHeight: .infinity)
+        .textSelection(.disabled)
+    }
+
+    private func claudeFinishedCard(
+        sessionId: String,
+        sourceName: String,
+        isAntigravity: Bool,
+        projectName: String,
+        summary: String
+    ) -> some View {
+        let aqua = Color(red: 0.25, green: 0.88, blue: 0.80)
+
+        return HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(aqua.opacity(0.18))
+                    .frame(width: 36, height: 36)
+                Image(systemName: isAntigravity ? "sparkles" : "checkmark.circle.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(aqua)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text("\(sourceName.uppercased()) • \(projectName.uppercased())")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(0.45)
+                        .foregroundStyle(aqua)
+                        .lineLimit(1)
+
+                    Text("Sua vez")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(aqua)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(aqua.opacity(0.16), in: Capsule())
+                }
+
+                Text(summary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.94))
+                    .lineLimit(2)
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                Button {
+                    if isAntigravity {
+                        claude.focusAntigravity()
+                    } else {
+                        claude.focusTerminal(for: sessionId)
+                    }
+                    coordinator.dismissToast()
+                } label: {
+                    Text(isAntigravity ? "Antigravity" : "Terminal")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(aqua, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    coordinator.expand(tab: .claudeCode)
+                } label: {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.11), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Abrir monitor na Ilha")
             }
         }
         .padding(.horizontal, geometry.hasNotch ? 22 : 18)
@@ -865,6 +1097,12 @@ struct ToastIslandView: View {
             return Color(red: 1.0, green: 0.30, blue: 0.26)
         case .incomingCall:
             return Color(red: 0.22, green: 0.90, blue: 0.48)
+        case .claudeNeedsAttention(_, _, _, _, _, let kindLabel, _, _):
+            return kindLabel == "Pergunta"
+                ? Color(red: 1.0, green: 0.74, blue: 0.24)
+                : Color(red: 1.0, green: 0.42, blue: 0.40)
+        case .claudeTurnFinished:
+            return Color(red: 0.25, green: 0.88, blue: 0.80)
         }
     }
 
@@ -900,6 +1138,10 @@ struct ToastIslandView: View {
             return "exclamationmark.triangle.fill"
         case .incomingCall(_, _, let isVideo, _):
             return isVideo ? "video.fill" : "phone.arrow.down.left.fill"
+        case .claudeNeedsAttention:
+            return "hand.raised.fill"
+        case .claudeTurnFinished(_, _, let isAntigravity, _, _):
+            return isAntigravity ? "sparkles" : "checkmark.circle.fill"
         }
     }
 
@@ -935,6 +1177,10 @@ struct ToastIslandView: View {
             return "Erro na gravação"
         case .incomingCall(let callerName, _, _, _):
             return callerName
+        case .claudeNeedsAttention(_, _, _, _, let projectName, _, _, _):
+            return projectName
+        case .claudeTurnFinished(_, _, _, let projectName, _):
+            return projectName
         }
     }
 
@@ -971,6 +1217,10 @@ struct ToastIslandView: View {
             return message
         case .incomingCall(_, let sourceName, _, _):
             return "\(sourceName) • Chamada recebida"
+        case .claudeNeedsAttention(_, _, _, _, _, _, let summary, _):
+            return summary
+        case .claudeTurnFinished(_, _, _, _, let summary):
+            return summary
         }
     }
 
@@ -1039,7 +1289,7 @@ struct ToastIslandView: View {
         case .recordingError:
             pill("!", color: accentColor)
 
-        case .volume, .brightness, .incomingCall:
+        case .volume, .brightness, .incomingCall, .claudeNeedsAttention, .claudeTurnFinished:
             EmptyView()
         }
     }

@@ -28,7 +28,9 @@ let package = Package(
                 .linkedFramework("CoreVideo"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("EventKit"),
-                .linkedFramework("Carbon")
+                .linkedFramework("Carbon"),
+                .linkedFramework("Network"),
+                .linkedLibrary("sqlite3")
             ]
         )
     ]

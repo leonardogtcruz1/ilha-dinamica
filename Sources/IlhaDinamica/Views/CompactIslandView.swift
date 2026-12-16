@@ -9,6 +9,7 @@ struct CompactIslandView: View {
     @ObservedObject var audio: AudioControlService
     @ObservedObject var recorder: ScreenRecorderService
     @ObservedObject var calls: CallMonitorService
+    @ObservedObject var claude: ClaudeCodeMonitorService
 
     private var showMusic: Bool {
         settings.enableMusicModule && (music.isPlaying || music.hasTrack)
@@ -20,6 +21,14 @@ struct CompactIslandView: View {
 
     private var showBattery: Bool {
         settings.enableBatteryModule && (battery.isCharging || battery.percentage <= 20)
+    }
+
+    private var showClaudeUrgent: Bool {
+        settings.isTabEnabled(.claudeCode) && claude.attentionCount > 0
+    }
+
+    private var showClaudeWorking: Bool {
+        settings.isTabEnabled(.claudeCode) && claude.workingCount > 0
     }
 
     var body: some View {
@@ -76,6 +85,23 @@ struct CompactIslandView: View {
                     }
                 }
             }
+        } else if showClaudeUrgent {
+            let isAgyUrgent = claude.primaryAttentionSession?.source == .antigravity
+            let urgentTint = claude.urgentCount > 0
+                ? Color(red: 1.0, green: 0.44, blue: 0.40)
+                : (isAgyUrgent ? AgentSessionSource.antigravity.color : Color(red: 0.25, green: 0.88, blue: 0.80))
+            TimelineView(.animation(minimumInterval: 0.14)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.55 + 0.45 * ((sin(t * 4.2) + 1.0) * 0.5)
+                ZStack {
+                    Circle()
+                        .stroke(urgentTint.opacity(0.42 * pulse), lineWidth: 1.8)
+                        .frame(width: 17, height: 17)
+                    Image(systemName: claude.urgentCount > 0 ? "hand.raised.fill" : (isAgyUrgent ? "sparkles" : "terminal.fill"))
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(urgentTint)
+                }
+            }
         } else if showMusic {
             HStack(spacing: 5) {
                 if let artwork = music.artwork {
@@ -121,6 +147,19 @@ struct CompactIslandView: View {
                     .foregroundStyle(pomodoro.phase.accentColor)
             }
             .frame(width: 19, height: 19)
+        } else if showClaudeWorking {
+            TimelineView(.animation(minimumInterval: 0.16)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.55 + 0.45 * ((sin(t * 3.6) + 1.0) * 0.5)
+                ZStack {
+                    Circle()
+                        .fill(IslandTab.claudeCode.accentColor.opacity(0.22))
+                        .frame(width: 18, height: 18)
+                    Circle()
+                        .fill(Color(red: 0.30, green: 0.90, blue: 0.56).opacity(pulse))
+                        .frame(width: 7.5, height: 7.5)
+                }
+            }
         } else if showBattery {
             Image(systemName: batteryIconName)
                 .font(.system(size: 13, weight: .semibold))
@@ -145,10 +184,30 @@ struct CompactIslandView: View {
                 .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(Color(red: 0.24, green: 0.92, blue: 0.50))
                 .lineLimit(1)
+        } else if showClaudeUrgent {
+            let urgentTint = claude.urgentCount > 0
+                ? Color(red: 1.0, green: 0.44, blue: 0.40)
+                : Color(red: 0.25, green: 0.88, blue: 0.80)
+            Text(claude.urgentCount > 0 ? "Ação (\(claude.urgentCount))" : "Sua vez")
+                .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(urgentTint)
+                .lineLimit(1)
         } else if showPomodoro {
             Text(pomodoro.formattedRemaining)
                 .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(pomodoro.phase.accentColor)
+                .lineLimit(1)
+        } else if showClaudeWorking {
+            let workingLabel: String = {
+                let hasClaude = claude.claudeLiveCount > 0
+                let hasAgy = claude.agyLiveCount > 0
+                if hasAgy && !hasClaude { return "\(claude.workingCount) Gemini" }
+                if hasClaude && !hasAgy { return "\(claude.workingCount) Claude" }
+                return "\(claude.workingCount) Agentes"
+            }()
+            Text(workingLabel)
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.56))
                 .lineLimit(1)
         } else if showMusic {
             AudioVisualizerView(

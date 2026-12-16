@@ -21,6 +21,9 @@ final class SettingsStore: ObservableObject {
         static let replaceSystemHUD = "settings.replaceSystemHUD"
         static let showBluetoothToasts = "settings.showBluetoothToasts"
         static let showCallAlerts = "settings.showCallAlerts"
+        static let showClaudeAlerts = "settings.showClaudeAlerts"
+        static let claudeAlertSound = "settings.claudeAlertSound"
+        static let agyInterceptCommands = "settings.agyInterceptCommands"
         static let showMeetingToasts = "settings.showMeetingToasts"
         static let showWeatherInHeader = "settings.showWeatherInHeader"
         static let weatherCity = "settings.weatherCity"
@@ -40,6 +43,7 @@ final class SettingsStore: ObservableObject {
         static let recordAddToShelf = "settings.recordAddToShelf"
         static let tabOrder = "settings.tabOrder"
         static let enabledExtraTabs = "settings.enabledExtraTabs"
+        static let didAutoEnableClaudeCodeV1 = "settings.didAutoEnableClaudeCodeV1"
         static let layoutPreset = "settings.layoutPreset"
         static let islandSurfaceTheme = "settings.islandSurfaceTheme"
         static let buttonAccentColor = "settings.buttonAccentColor"
@@ -117,6 +121,18 @@ final class SettingsStore: ObservableObject {
 
     @Published var showCallAlerts: Bool {
         didSet { save(showCallAlerts, forKey: Keys.showCallAlerts) }
+    }
+
+    @Published var showClaudeAlerts: Bool {
+        didSet { save(showClaudeAlerts, forKey: Keys.showClaudeAlerts) }
+    }
+
+    @Published var claudeAlertSound: Bool {
+        didSet { save(claudeAlertSound, forKey: Keys.claudeAlertSound) }
+    }
+
+    @Published var agyInterceptCommands: Bool {
+        didSet { save(agyInterceptCommands, forKey: Keys.agyInterceptCommands) }
     }
 
     @Published var showMeetingToasts: Bool {
@@ -279,6 +295,9 @@ final class SettingsStore: ObservableObject {
         self.replaceSystemHUD = defaults.object(forKey: Keys.replaceSystemHUD) as? Bool ?? true
         self.showBluetoothToasts = defaults.object(forKey: Keys.showBluetoothToasts) as? Bool ?? true
         self.showCallAlerts = defaults.object(forKey: Keys.showCallAlerts) as? Bool ?? true
+        self.showClaudeAlerts = defaults.object(forKey: Keys.showClaudeAlerts) as? Bool ?? true
+        self.claudeAlertSound = defaults.object(forKey: Keys.claudeAlertSound) as? Bool ?? true
+        self.agyInterceptCommands = defaults.object(forKey: Keys.agyInterceptCommands) as? Bool ?? false
         self.showMeetingToasts = defaults.object(forKey: Keys.showMeetingToasts) as? Bool ?? true
         self.showWeatherInHeader = defaults.object(forKey: Keys.showWeatherInHeader) as? Bool ?? true
         self.weatherCity = defaults.string(forKey: Keys.weatherCity) ?? ""
@@ -330,7 +349,13 @@ final class SettingsStore: ObservableObject {
         self.tabOrder = normalizedOrder
 
         let storedExtra = (defaults.stringArray(forKey: Keys.enabledExtraTabs) ?? []).compactMap(IslandTab.init(rawValue:))
-        self.enabledExtraTabs = Set(storedExtra.filter { !$0.isDefaultEnabled })
+        var extraSet = Set(storedExtra.filter { !$0.isDefaultEnabled })
+        if !defaults.bool(forKey: Keys.didAutoEnableClaudeCodeV1) {
+            extraSet.insert(.claudeCode)
+            defaults.set(true, forKey: Keys.didAutoEnableClaudeCodeV1)
+            defaults.set(extraSet.map(\.rawValue).sorted(), forKey: Keys.enabledExtraTabs)
+        }
+        self.enabledExtraTabs = extraSet
 
         let storedLayout = defaults.string(forKey: Keys.layoutPreset).flatMap(IslandLayoutPreset.init(rawValue:))
         self.layoutPreset = storedLayout ?? .obsidian

@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
     let weather: WeatherService
     let recorder: ScreenRecorderService
     let calls: CallMonitorService
+    let claude: ClaudeCodeMonitorService
     let extraWidgets: ExtraWidgetsService
     let mediaKeys: MediaKeyInterceptor
     let coordinator: IslandCoordinator
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         let weather = WeatherService(settings: settings)
         let recorder = ScreenRecorderService(settings: settings, audio: audio)
         let calls = CallMonitorService()
+        let claude = ClaudeCodeMonitorService(settings: settings)
         let extraWidgets = ExtraWidgetsService(systemMonitor: system)
         let mediaKeys = MediaKeyInterceptor(settings: settings, audio: audio)
 
@@ -61,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             weather: weather,
             recorder: recorder,
             calls: calls,
+            claude: claude,
             extraWidgets: extraWidgets
         )
 
@@ -78,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         self.weather = weather
         self.recorder = recorder
         self.calls = calls
+        self.claude = claude
         self.extraWidgets = extraWidgets
         self.mediaKeys = mediaKeys
         self.coordinator = coordinator
@@ -118,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         if recorder.isRecording {
             recorder.stopRecording()
         }
+        claude.stop()
         camera.stop()
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
@@ -134,7 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
                 audio: audio,
                 weather: weather,
                 mediaKeys: mediaKeys,
-                calls: calls
+                calls: calls,
+                claude: claude
             )
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
@@ -289,6 +295,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         calls.onIncomingCallEnded = { [weak self] in
             self?.coordinator.dismissIncomingCallToast()
         }
+
+        claude.onNeedsAttention = { [weak self] sessionId, requestId, source, projectName, kindLabel, summary, canQuickApprove in
+            guard let self, self.settings.showClaudeAlerts else { return }
+            if self.settings.claudeAlertSound {
+                NSSound(named: NSSound.Name("Pop"))?.play()
+            }
+            self.coordinator.showToast(
+                ToastEvent(kind: .claudeNeedsAttention(
+                    sessionId: sessionId,
+                    requestId: requestId,
+                    sourceName: source.label,
+                    isAntigravity: source == .antigravity,
+                    projectName: projectName,
+                    kindLabel: kindLabel,
+                    summary: summary,
+                    canQuickApprove: canQuickApprove
+                )),
+                duration: 8.5
+            )
+        }
+
+        claude.onTurnFinished = { [weak self] sessionId, source, projectName, summary in
+            guard let self, self.settings.showClaudeAlerts else { return }
+            if self.settings.claudeAlertSound {
+                NSSound(named: NSSound.Name("Glass"))?.play()
+            }
+            self.coordinator.showToast(
+                ToastEvent(kind: .claudeTurnFinished(
+                    sessionId: sessionId,
+                    sourceName: source.label,
+                    isAntigravity: source == .antigravity,
+                    projectName: projectName,
+                    summary: summary
+                )),
+                duration: 5.5
+            )
+        }
     }
 
     private func setupIslandPanel() {
@@ -308,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
             weather: weather,
             recorder: recorder,
             calls: calls,
+            claude: claude,
             extraWidgets: extraWidgets
         )
         let panel = IslandPanel(rootView: rootView, geometry: coordinator.geometry)

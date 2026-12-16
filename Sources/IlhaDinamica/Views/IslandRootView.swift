@@ -17,6 +17,7 @@ struct IslandRootView: View {
     @ObservedObject var weather: WeatherService
     @ObservedObject var recorder: ScreenRecorderService
     @ObservedObject var calls: CallMonitorService
+    @ObservedObject var claude: ClaudeCodeMonitorService
     @ObservedObject var extraWidgets: ExtraWidgetsService
 
     private var islandShape: NotchIslandShape {
@@ -240,7 +241,8 @@ struct IslandRootView: View {
                 battery: battery,
                 audio: audio,
                 recorder: recorder,
-                calls: calls
+                calls: calls,
+                claude: claude
             )
 
         case .toast(let event):
@@ -251,6 +253,7 @@ struct IslandRootView: View {
                 battery: battery,
                 audio: audio,
                 calls: calls,
+                claude: claude,
                 coordinator: coordinator,
                 settings: settings
             )
@@ -272,6 +275,7 @@ struct IslandRootView: View {
                 weather: weather,
                 recorder: recorder,
                 calls: calls,
+                claude: claude,
                 extraWidgets: extraWidgets
             )
         }

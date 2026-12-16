@@ -16,6 +16,7 @@ struct ExpandedIslandView: View {
     @ObservedObject var weather: WeatherService
     @ObservedObject var recorder: ScreenRecorderService
     @ObservedObject var calls: CallMonitorService
+    @ObservedObject var claude: ClaudeCodeMonitorService
     @ObservedObject var extraWidgets: ExtraWidgetsService
 
     var body: some View {
@@ -1038,6 +1039,8 @@ struct ExpandedIslandView: View {
             AmbientSoundExpandedView(extraWidgets: extraWidgets)
         case .worldClock:
             WorldClockExpandedView(extraWidgets: extraWidgets)
+        case .claudeCode:
+            ClaudeCodeExpandedView(claude: claude, coordinator: coordinator, settings: settings)
         }
     }
 
@@ -1157,6 +1160,8 @@ struct ExpandedIslandView: View {
             return extraWidgets.activeAmbientPreset != nil
         case .screenClean:
             return extraWidgets.isCleaningScreen
+        case .claudeCode:
+            return claude.attentionCount > 0 || claude.workingCount > 0
         default:
             return false
         }
@@ -1174,6 +1179,10 @@ struct ExpandedIslandView: View {
             return Color(red: 1.0, green: 0.78, blue: 0.24)
         case .calendar:
             return Color(red: 0.22, green: 0.90, blue: 0.48)
+        case .claudeCode:
+            if claude.urgentCount > 0 { return Color(red: 1.0, green: 0.42, blue: 0.40) }
+            if claude.attentionCount > 0 { return Color(red: 0.25, green: 0.88, blue: 0.80) }
+            return Color(red: 0.30, green: 0.90, blue: 0.56)
         case .stopwatch, .caffeine, .ambientSound, .screenClean:
             return tab.accentColor
         default:
