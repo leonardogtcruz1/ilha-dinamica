@@ -1057,7 +1057,7 @@ struct ClaudeCodeExpandedView: View {
 
                     dailyUsageChartCard(usage: usage)
 
-                    let models = usage.topModels(for: claude.sourceFilter)
+                    let models = usage.topModels(for: claude.sourceFilter, period: claude.usagePeriod)
                     if !models.isEmpty {
                         topModelsStrip(models)
                     }
@@ -1084,7 +1084,7 @@ struct ClaudeCodeExpandedView: View {
     }
 
     private var usageControlsStrip: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             HStack(spacing: 2) {
                 ForEach(AgentUsagePeriod.allCases) { period in
                     let isSelected = claude.usagePeriod == period
@@ -1094,10 +1094,10 @@ struct ClaudeCodeExpandedView: View {
                             claude.selectedChartDayId = nil
                         }
                     } label: {
-                        Text(period.label)
+                        Text(period.pillTitle)
                             .font(.system(size: 9.5, weight: isSelected ? .bold : .medium))
                             .foregroundStyle(isSelected ? .white : Color.white.opacity(0.56))
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
                             .background(isSelected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
                     }
@@ -1107,7 +1107,7 @@ struct ClaudeCodeExpandedView: View {
             .padding(2)
             .background(Color.white.opacity(0.06), in: Capsule())
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if claude.isRefreshingUsage {
                 Text("Atualizando…")
@@ -1117,6 +1117,7 @@ struct ClaudeCodeExpandedView: View {
                 Text("Atualizado \(ClaudeFormatting.formatRelativeTime(usage.updatedAt, now: claude.now))")
                     .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(Color.white.opacity(0.45))
+                    .lineLimit(1)
             }
 
             Button {
@@ -1143,12 +1144,31 @@ struct ClaudeCodeExpandedView: View {
             return "\(ClaudeFormatting.formatTokens(periodStats.billableTokens)) novos • \(ClaudeFormatting.formatTokens(periodStats.cacheReadTokens)) cache"
         }()
 
-        let thirdSubtitle: String = {
-            if claude.sourceFilter != .antigravity && periodStats.costUSD > 0 {
-                return "~\(ClaudeFormatting.formatCost(periodStats.costUSD)) em \(claude.usagePeriod.shortLabel)"
+        let thirdTitle: String
+        let thirdValue: String
+        let thirdSubtitle: String
+        let thirdColor: Color
+
+        if claude.usagePeriod == .allTime, let u = claude.localUsage {
+            let days = u.activeDays(for: claude.sourceFilter)
+            thirdTitle = "Dias ativos"
+            thirdValue = "\(days) \(days == 1 ? "dia" : "dias")"
+            if let first = u.firstActivityDate(for: claude.sourceFilter) {
+                thirdSubtitle = "desde \(Self.shortMonthYear(first))"
+            } else {
+                thirdSubtitle = "histórico local"
             }
-            return "\(fiveH.messages) turnos em 5h"
-        }()
+            thirdColor = emerald
+        } else {
+            thirdTitle = "Últimas 5h"
+            thirdValue = ClaudeFormatting.formatTokens(fiveH.totalTokens)
+            if claude.sourceFilter != .antigravity && periodStats.costUSD > 0 {
+                thirdSubtitle = "~\(ClaudeFormatting.formatCost(periodStats.costUSD)) em \(claude.usagePeriod.shortLabel)"
+            } else {
+                thirdSubtitle = "\(fiveH.messages) turnos em 5h"
+            }
+            thirdColor = emerald
+        }
 
         return HStack(spacing: 7) {
             kpiCard(
@@ -1161,15 +1181,15 @@ struct ClaudeCodeExpandedView: View {
             kpiCard(
                 title: "Atividade",
                 value: "\(ClaudeFormatting.formatCompactCount(periodStats.messages)) turnos",
-                subtitle: "\(periodStats.sessions) \(periodStats.sessions == 1 ? "sessão" : "sessões")",
+                subtitle: "\(ClaudeFormatting.formatCompactCount(periodStats.sessions)) \(periodStats.sessions == 1 ? "sessão" : "sessões")",
                 accentColor: aqua
             )
 
             kpiCard(
-                title: "Últimas 5h",
-                value: ClaudeFormatting.formatTokens(fiveH.totalTokens),
+                title: thirdTitle,
+                value: thirdValue,
                 subtitle: thirdSubtitle,
-                accentColor: emerald
+                accentColor: thirdColor
             )
         }
     }
@@ -1319,39 +1339,42 @@ struct ClaudeCodeExpandedView: View {
     // MARK: - Daily Token Chart (Claude Code Style)
 
     private func dailyUsageChartCard(usage: ClaudeLocalPlanUsage) -> some View {
+        let isAllTime = claude.usagePeriod == .allTime
+        let usingMonthly = isAllTime && !usage.monthlyHistory.isEmpty
         let dayCount = claude.usagePeriod == .thirtyDays ? 30 : 14
-        let days = Array(usage.dailyHistory.suffix(dayCount))
+        let buckets = usingMonthly ? usage.monthlyHistory : Array(usage.dailyHistory.suffix(dayCount))
         let filter = claude.sourceFilter
-        let values = days.map { $0.tokens(for: filter) }
+        let values = buckets.map { $0.tokens(for: filter) }
         let peak = max(values.max() ?? 0, 1)
         let activeSum = values.reduce(0, +)
-        let activeDays = values.filter { $0 > 0 }.count
-        let avg = activeDays > 0 ? (activeSum / activeDays) : 0
+        let activeBuckets = values.filter { $0 > 0 }.count
+        let avg = activeBuckets > 0 ? (activeSum / activeBuckets) : 0
         let streak = usage.currentStreak(for: filter)
 
-        let selectedDay = claude.selectedChartDayId.flatMap { selId in
-            days.first(where: { $0.id == selId })
+        let selectedBucket = claude.selectedChartDayId.flatMap { selId in
+            buckets.first(where: { $0.id == selId })
         }
 
         let headerRightText: String = {
-            if let d = selectedDay {
+            if let d = selectedBucket {
                 let tok = d.tokens(for: filter)
                 let msgs = d.messages(for: filter)
-                let label = Self.shortDayTitle(d.date)
+                let label = usingMonthly ? Self.shortMonthYear(d.date) : Self.shortDayTitle(d.date)
                 return msgs > 0
-                    ? "\(label) • \(ClaudeFormatting.formatTokens(tok)) • \(msgs) turnos"
+                    ? "\(label) • \(ClaudeFormatting.formatTokens(tok)) • \(ClaudeFormatting.formatCompactCount(msgs)) turnos"
                     : "\(label) • \(ClaudeFormatting.formatTokens(tok))"
             }
-            return "Média \(ClaudeFormatting.formatTokens(avg))/dia • Pico \(ClaudeFormatting.formatTokens(values.max() ?? 0))"
+            let unit = usingMonthly ? "mês" : "dia"
+            return "Média \(ClaudeFormatting.formatTokens(avg))/\(unit) • Pico \(ClaudeFormatting.formatTokens(values.max() ?? 0))"
         }()
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("Uso diário")
+                Text(usingMonthly ? "Uso mensal" : "Uso diário")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
 
-                Text("\(dayCount)d")
+                Text(usingMonthly ? "All time" : "\(buckets.count)d")
                     .font(.system(size: 9, weight: .bold, design: .rounded))
                     .foregroundStyle(Color.white.opacity(0.60))
                     .padding(.horizontal, 5.5)
@@ -1361,8 +1384,8 @@ struct ClaudeCodeExpandedView: View {
                 Spacer(minLength: 4)
 
                 Text(headerRightText)
-                    .font(.system(size: 9.5, weight: selectedDay != nil ? .semibold : .medium, design: .rounded).monospacedDigit())
-                    .foregroundStyle(selectedDay != nil ? .white.opacity(0.92) : Color.white.opacity(0.55))
+                    .font(.system(size: 9.5, weight: selectedBucket != nil ? .semibold : .medium, design: .rounded).monospacedDigit())
+                    .foregroundStyle(selectedBucket != nil ? .white.opacity(0.92) : Color.white.opacity(0.55))
                     .lineLimit(1)
             }
 
@@ -1379,16 +1402,16 @@ struct ClaudeCodeExpandedView: View {
                 }
                 .frame(height: chartHeight)
 
-                HStack(alignment: .bottom, spacing: dayCount > 20 ? 3 : 5) {
-                    ForEach(days) { day in
-                        let isSelected = claude.selectedChartDayId == day.id
+                HStack(alignment: .bottom, spacing: buckets.count > 20 ? 3 : 5) {
+                    ForEach(buckets) { bucket in
+                        let isSelected = claude.selectedChartDayId == bucket.id
                         let isDimmed = (claude.selectedChartDayId != nil && !isSelected)
                         dailyBarColumn(
-                            day: day,
+                            day: bucket,
                             filter: filter,
                             peak: peak,
                             chartHeight: chartHeight,
-                            cornerRadius: dayCount > 20 ? 2.5 : 4,
+                            cornerRadius: buckets.count > 20 ? 2.5 : 4,
                             isSelected: isSelected,
                             isDimmed: isDimmed
                         )
@@ -1398,20 +1421,26 @@ struct ClaudeCodeExpandedView: View {
                 .frame(height: chartHeight, alignment: .bottom)
             }
 
-            // X-axis date ticks
+            // X-axis ticks
             HStack(spacing: 0) {
-                ForEach(Array(days.enumerated()), id: \.element.id) { idx, day in
-                    let showLabel = shouldShowXAxisLabel(index: idx, total: days.count)
-                    Text(showLabel ? Self.xAxisLabel(day.date, isLast: idx == days.count - 1) : "")
-                        .font(.system(size: 8.5, weight: idx == days.count - 1 ? .bold : .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(idx == days.count - 1 ? Color.white.opacity(0.82) : Color.white.opacity(0.42))
+                ForEach(Array(buckets.enumerated()), id: \.element.id) { idx, bucket in
+                    let isLast = (idx == buckets.count - 1)
+                    let showLabel = usingMonthly
+                        ? shouldShowMonthXAxisLabel(index: idx, total: buckets.count)
+                        : shouldShowXAxisLabel(index: idx, total: buckets.count)
+                    let tickText = showLabel
+                        ? (usingMonthly ? Self.shortMonthAxisLabel(bucket.date) : Self.xAxisLabel(bucket.date, isLast: isLast))
+                        : ""
+                    Text(tickText)
+                        .font(.system(size: 8.5, weight: isLast ? .bold : .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(isLast ? Color.white.opacity(0.82) : Color.white.opacity(0.42))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
             }
             .padding(.trailing, 26)
 
-            // Footer: Legend + Streak
+            // Footer: Legend + Origin / Streak
             HStack(spacing: 10) {
                 if filter == .all || filter == .claude {
                     HStack(spacing: 4) {
@@ -1435,6 +1464,12 @@ struct ClaudeCodeExpandedView: View {
                 }
 
                 Spacer()
+
+                if isAllTime, let first = usage.firstActivityDate(for: filter) {
+                    Text("Desde \(Self.shortMonthYear(first))")
+                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .foregroundStyle(Color.white.opacity(0.48))
+                }
 
                 HStack(spacing: 3) {
                     if streak > 0 {
@@ -1562,6 +1597,26 @@ struct ClaudeCodeExpandedView: View {
         df.locale = Locale(identifier: "pt_BR")
         df.dateFormat = "dd"
         return df.string(from: date)
+    }
+
+    private func shouldShowMonthXAxisLabel(index: Int, total: Int) -> Bool {
+        if total <= 10 { return true }
+        if index == 0 || index == total - 1 { return true }
+        return index % 2 == 0 && (total - 1 - index) >= 2
+    }
+
+    private static func shortMonthAxisLabel(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "pt_BR")
+        df.dateFormat = "MMM"
+        return df.string(from: date).replacingOccurrences(of: ".", with: "").lowercased()
+    }
+
+    private static func shortMonthYear(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "pt_BR")
+        df.dateFormat = "MMM yy"
+        return df.string(from: date).replacingOccurrences(of: ".", with: "").lowercased()
     }
 
     private static func shortDayTitle(_ date: Date) -> String {

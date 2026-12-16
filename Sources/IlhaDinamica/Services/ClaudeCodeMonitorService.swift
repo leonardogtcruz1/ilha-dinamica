@@ -221,6 +221,7 @@ enum AgentUsagePeriod: String, CaseIterable, Identifiable {
     case today
     case sevenDays
     case thirtyDays
+    case allTime
 
     var id: String { rawValue }
 
@@ -229,6 +230,7 @@ enum AgentUsagePeriod: String, CaseIterable, Identifiable {
         case .today: return "Hoje"
         case .sevenDays: return "7 dias"
         case .thirtyDays: return "30 dias"
+        case .allTime: return "All time"
         }
     }
 
@@ -237,7 +239,12 @@ enum AgentUsagePeriod: String, CaseIterable, Identifiable {
         case .today: return "Hoje"
         case .sevenDays: return "7d"
         case .thirtyDays: return "30d"
+        case .allTime: return "All time"
         }
+    }
+
+    var pillTitle: String {
+        shortLabel
     }
 }
 
@@ -338,8 +345,10 @@ struct AgentEnvironmentalImpact: Equatable {
             return "\(Int((waterLiters * 1000.0).rounded())) mL"
         } else if waterLiters < 10.0 {
             return "\(ClaudeFormatting.formatDecimalPT(waterLiters, decimals: 2)) L"
-        } else {
+        } else if waterLiters < 100.0 {
             return "\(ClaudeFormatting.formatDecimalPT(waterLiters, decimals: 1)) L"
+        } else {
+            return "\(ClaudeFormatting.formatCompactCount(Int(waterLiters.rounded()))) L"
         }
     }
 
@@ -355,7 +364,11 @@ struct AgentEnvironmentalImpact: Equatable {
             let bottles = max(1, Int((waterLiters / 0.5).rounded()))
             return "≈ \(bottles) \(bottles == 1 ? "garrafa" : "garrafas") de 500 mL"
         } else {
-            return "≈ \(ClaudeFormatting.formatDecimalPT(waterLiters / 45.0, decimals: 1)) banhos de 5 min"
+            let baths = waterLiters / 45.0
+            if baths >= 10.0 {
+                return "≈ \(ClaudeFormatting.formatCompactCount(Int(baths.rounded()))) banhos de 5 min"
+            }
+            return "≈ \(ClaudeFormatting.formatDecimalPT(baths, decimals: 1)) banhos de 5 min"
         }
     }
 
@@ -366,8 +379,12 @@ struct AgentEnvironmentalImpact: Equatable {
             return "\(Int(co2Grams.rounded())) g"
         } else if co2Grams < 10_000.0 {
             return "\(ClaudeFormatting.formatDecimalPT(co2Grams / 1000.0, decimals: 2)) kg"
-        } else {
+        } else if co2Grams < 100_000.0 {
             return "\(ClaudeFormatting.formatDecimalPT(co2Grams / 1000.0, decimals: 1)) kg"
+        } else if co2Grams < 1_000_000.0 {
+            return "\(ClaudeFormatting.formatCompactCount(Int((co2Grams / 1000.0).rounded()))) kg"
+        } else {
+            return "\(ClaudeFormatting.formatDecimalPT(co2Grams / 1_000_000.0, decimals: 2)) t"
         }
     }
 
@@ -378,7 +395,11 @@ struct AgentEnvironmentalImpact: Equatable {
             let meters = max(5, Int((co2Grams / 0.2).rounded()))
             return "≈ \(meters) m de carro"
         } else {
-            return "≈ \(ClaudeFormatting.formatDecimalPT(co2Grams / 200.0, decimals: 1)) km de carro"
+            let km = co2Grams / 200.0
+            if km >= 100.0 {
+                return "≈ \(ClaudeFormatting.formatCompactCount(Int(km.rounded()))) km de carro"
+            }
+            return "≈ \(ClaudeFormatting.formatDecimalPT(km, decimals: 1)) km de carro"
         }
     }
 
@@ -388,7 +409,13 @@ struct AgentEnvironmentalImpact: Equatable {
         } else if energyWh < 1000.0 {
             return "\(Int(energyWh.rounded())) Wh"
         } else {
-            return "\(ClaudeFormatting.formatDecimalPT(energyWh / 1000.0, decimals: 2)) kWh"
+            let kWh = energyWh / 1000.0
+            if kWh >= 10_000.0 {
+                return "\(ClaudeFormatting.formatDecimalPT(kWh / 1000.0, decimals: 1)) MWh"
+            } else if kWh >= 100.0 {
+                return "\(ClaudeFormatting.formatCompactCount(Int(kWh.rounded()))) kWh"
+            }
+            return "\(ClaudeFormatting.formatDecimalPT(kWh, decimals: 2)) kWh"
         }
     }
 
@@ -399,8 +426,12 @@ struct AgentEnvironmentalImpact: Equatable {
             let pct = max(1, Int((energyWh / 15.0 * 100.0).rounded()))
             return "≈ \(pct)% de 1 carga de iPhone"
         } else {
+            let kWh = energyWh / 1000.0
+            if kWh >= 200.0 {
+                return "≈ \(ClaudeFormatting.formatDecimalPT(kWh / 180.0, decimals: 1)) meses de luz em 1 casa"
+            }
             let charges = max(1, Int((energyWh / 15.0).rounded()))
-            return "≈ \(charges) \(charges == 1 ? "carga" : "cargas") de iPhone"
+            return "≈ \(ClaudeFormatting.formatCompactCount(charges)) \(charges == 1 ? "carga" : "cargas") de iPhone"
         }
     }
 
@@ -414,7 +445,7 @@ struct AgentEnvironmentalImpact: Equatable {
         let books = pages / 250.0
         if books >= 1.0 {
             let numStr = books >= 10.0
-                ? "\(Int(books.rounded()))"
+                ? ClaudeFormatting.formatCompactCount(Int(books.rounded()))
                 : ClaudeFormatting.formatDecimalPT(books, decimals: 1)
             return "\(numStr) \(books < 1.5 ? "livro" : "livros")"
         }
@@ -437,15 +468,25 @@ struct ClaudeLocalPlanUsage: Equatable {
     let claudeToday: AgentTokenBreakdown
     let claude7d: AgentTokenBreakdown
     let claude30d: AgentTokenBreakdown
+    let claudeAllTime: AgentTokenBreakdown
 
     let agy5h: AgentTokenBreakdown
     let agyToday: AgentTokenBreakdown
     let agy7d: AgentTokenBreakdown
     let agy30d: AgentTokenBreakdown
+    let agyAllTime: AgentTokenBreakdown
 
     let dailyHistory: [DailyTokenUsage]
+    let monthlyHistory: [DailyTokenUsage]
     let topModelsClaude: [ClaudeModelUsage]
     let topModelsAgy: [ClaudeModelUsage]
+    let topModelsAllTimeClaude: [ClaudeModelUsage]
+    let topModelsAllTimeAgy: [ClaudeModelUsage]
+    let claudeActiveDays: Int
+    let agyActiveDays: Int
+    let allActiveDays: Int
+    let claudeFirstDate: Date?
+    let agyFirstDate: Date?
     let updatedAt: Date
 
     func breakdown(for period: AgentUsagePeriod, filter: AgentSourceFilter) -> AgentTokenBreakdown {
@@ -461,6 +502,9 @@ struct ClaudeLocalPlanUsage: Equatable {
         case .thirtyDays:
             claude = claude30d
             agy = agy30d
+        case .allTime:
+            claude = claudeAllTime
+            agy = agyAllTime
         }
         switch filter {
         case .all: return claude + agy
@@ -477,20 +521,42 @@ struct ClaudeLocalPlanUsage: Equatable {
         }
     }
 
-    func topModels(for filter: AgentSourceFilter) -> [ClaudeModelUsage] {
+    func topModels(for filter: AgentSourceFilter, period: AgentUsagePeriod = .sevenDays) -> [ClaudeModelUsage] {
+        let claudeModels = period == .allTime ? topModelsAllTimeClaude : topModelsClaude
+        let agyModels = period == .allTime ? topModelsAllTimeAgy : topModelsAgy
         switch filter {
         case .claude:
-            return Array(topModelsClaude.prefix(4))
+            return Array(claudeModels.prefix(4))
         case .antigravity:
-            return Array(topModelsAgy.prefix(4))
+            return Array(agyModels.prefix(4))
         case .all:
             var merged: [String: Int] = [:]
-            for item in topModelsClaude { merged[item.name, default: 0] += item.tokens }
-            for item in topModelsAgy { merged[item.name, default: 0] += item.tokens }
+            for item in claudeModels { merged[item.name, default: 0] += item.tokens }
+            for item in agyModels { merged[item.name, default: 0] += item.tokens }
             return merged
                 .sorted { $0.value > $1.value }
                 .prefix(4)
                 .map { ClaudeModelUsage(name: $0.key, tokens: $0.value) }
+        }
+    }
+
+    func activeDays(for filter: AgentSourceFilter) -> Int {
+        switch filter {
+        case .all: return allActiveDays
+        case .claude: return claudeActiveDays
+        case .antigravity: return agyActiveDays
+        }
+    }
+
+    func firstActivityDate(for filter: AgentSourceFilter) -> Date? {
+        switch filter {
+        case .claude: return claudeFirstDate
+        case .antigravity: return agyFirstDate
+        case .all:
+            if let c = claudeFirstDate, let a = agyFirstDate {
+                return min(c, a)
+            }
+            return claudeFirstDate ?? agyFirstDate
         }
     }
 
@@ -665,7 +731,10 @@ enum ClaudeFormatting {
     static func formatTokens(_ n: Int) -> String {
         if n >= 1_000_000_000 {
             let v = Double(n) / 1_000_000_000.0
-            return v >= 10 ? "\(Int(v.rounded()))B" : String(format: "%.1fB", v)
+            if v >= 100 {
+                return "\(Int(v.rounded()))B"
+            }
+            return v.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(v))B" : String(format: "%.1fB", v)
         } else if n >= 1_000_000 {
             let v = Double(n) / 1_000_000.0
             if v >= 100 {
@@ -1524,6 +1593,11 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         }
     }
 
+    private struct MonthBucketSummary {
+        var tokens: Int = 0
+        var messages: Int = 0
+    }
+
     private struct CachedFile {
         let source: SourceKind
         let mtime: Date
@@ -1532,6 +1606,15 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         let isRootTranscript: Bool
         let costUSD: Double?
         let records: [TurnRecord]
+        let summaryInput: Int
+        let summaryOutput: Int
+        let summaryCacheCreation: Int
+        let summaryCacheRead: Int
+        let summaryMessages: Int
+        let monthlyBuckets: [String: MonthBucketSummary]
+        let modelTotals: [String: Int]
+        let activeDayKeys: Set<String>
+        let earliestTimestamp: Date?
     }
 
     private struct MutableAccumulator {
@@ -1550,6 +1633,17 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             cacheRead += rec.cacheRead
             messages += 1
             sessions.insert(sessionId)
+        }
+
+        mutating func addSummary(_ cached: CachedFile) {
+            input += cached.summaryInput
+            output += cached.summaryOutput
+            cacheCreation += cached.summaryCacheCreation
+            cacheRead += cached.summaryCacheRead
+            messages += cached.summaryMessages
+            if cached.summaryMessages > 0 {
+                sessions.insert(cached.sessionId)
+            }
         }
 
         func freeze() -> AgentTokenBreakdown {
@@ -1597,11 +1691,22 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         return f
     }()
 
+    private lazy var localMonthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM"
+        return f
+    }()
+
     func scan(force: Bool = false, completion: @escaping (ClaudeLocalPlanUsage) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
             if force {
-                self.cache.removeAll()
+                let cal = Calendar.current
+                let startOfToday = cal.startOfDay(for: Date())
+                let cutoff30d = cal.date(byAdding: .day, value: -29, to: startOfToday) ?? Date().addingTimeInterval(-30 * 86400)
+                self.cache = self.cache.filter { $0.value.mtime < cutoff30d }
             }
             let result = self.performScan()
             DispatchQueue.main.async {
@@ -1636,7 +1741,7 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
 
         var activePaths = Set<String>()
 
-        // 1. Scan Claude Code transcripts (30-day window)
+        // 1. Scan all Claude Code transcripts (retaining TurnRecords only for >= cutoff30d)
         let projectsURL = home.appendingPathComponent(".claude/projects", isDirectory: true)
         if let projectDirs = try? fm.contentsOfDirectory(
             at: projectsURL,
@@ -1653,11 +1758,17 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
 
                 for entry in entries {
                     if entry.pathExtension == "jsonl" {
-                        guard let meta = fileModAndSize(atPath: entry.path),
-                              meta.mtime >= cutoff30d else { continue }
+                        guard let meta = fileModAndSize(atPath: entry.path) else { continue }
                         let sid = entry.deletingPathExtension().lastPathComponent
                         activePaths.insert(entry.path)
-                        updateClaudeCacheIfNeeded(path: entry.path, mtime: meta.mtime, size: meta.size, sessionId: sid, isRoot: true)
+                        updateClaudeCacheIfNeeded(
+                            path: entry.path,
+                            mtime: meta.mtime,
+                            size: meta.size,
+                            sessionId: sid,
+                            isRoot: true,
+                            retainRecordsSince: cutoff30d
+                        )
                     } else if (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                         let sid = entry.lastPathComponent
                         let subagentsDir = entry.appendingPathComponent("subagents", isDirectory: true)
@@ -1667,10 +1778,16 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
                             options: [.skipsHiddenFiles]
                         ) {
                             for subFile in subFiles where subFile.pathExtension == "jsonl" {
-                                guard let meta = fileModAndSize(atPath: subFile.path),
-                                      meta.mtime >= cutoff30d else { continue }
+                                guard let meta = fileModAndSize(atPath: subFile.path) else { continue }
                                 activePaths.insert(subFile.path)
-                                updateClaudeCacheIfNeeded(path: subFile.path, mtime: meta.mtime, size: meta.size, sessionId: sid, isRoot: false)
+                                updateClaudeCacheIfNeeded(
+                                    path: subFile.path,
+                                    mtime: meta.mtime,
+                                    size: meta.size,
+                                    sessionId: sid,
+                                    isRoot: false,
+                                    retainRecordsSince: cutoff30d
+                                )
                             }
                         }
                     }
@@ -1678,7 +1795,7 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             }
         }
 
-        // 2. Scan Antigravity / Gemini transcripts (30-day window)
+        // 2. Scan all Antigravity / Gemini transcripts (all-time summary + 30d records)
         let brainURL = home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true)
         if let convDirs = try? fm.contentsOfDirectory(
             at: brainURL,
@@ -1689,10 +1806,15 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
                 guard (try? convDir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
                 let sid = convDir.lastPathComponent
                 let tURL = convDir.appendingPathComponent(".system_generated/logs/transcript.jsonl")
-                guard let meta = fileModAndSize(atPath: tURL.path),
-                      meta.mtime >= cutoff30d else { continue }
+                guard let meta = fileModAndSize(atPath: tURL.path) else { continue }
                 activePaths.insert(tURL.path)
-                updateAgyCacheIfNeeded(path: tURL.path, mtime: meta.mtime, size: meta.size, sessionId: sid)
+                updateAgyCacheIfNeeded(
+                    path: tURL.path,
+                    mtime: meta.mtime,
+                    size: meta.size,
+                    sessionId: sid,
+                    retainRecordsSince: cutoff30d
+                )
             }
         }
 
@@ -1702,16 +1824,28 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         var claudeToday = MutableAccumulator()
         var claude7d = MutableAccumulator()
         var claude30d = MutableAccumulator()
+        var claudeAllTime = MutableAccumulator()
 
         var agy5h = MutableAccumulator()
         var agyToday = MutableAccumulator()
         var agy7d = MutableAccumulator()
         var agy30d = MutableAccumulator()
+        var agyAllTime = MutableAccumulator()
 
         var claudeModels7d: [String: Int] = [:]
         var claudeModels30d: [String: Int] = [:]
+        var claudeModelsAllTime: [String: Int] = [:]
         var agyModels7d: [String: Int] = [:]
         var agyModels30d: [String: Int] = [:]
+        var agyModelsAllTime: [String: Int] = [:]
+
+        var claudeActiveDaySet = Set<String>()
+        var agyActiveDaySet = Set<String>()
+        var claudeFirstDate: Date? = nil
+        var agyFirstDate: Date? = nil
+
+        var claudeMonthly: [String: MonthBucketSummary] = [:]
+        var agyMonthly: [String: MonthBucketSummary] = [:]
 
         // Prepare 30 consecutive local days (oldest first)
         var dayBuckets: [MutableDayBucket] = []
@@ -1724,19 +1858,161 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             }
         }
 
+        // 3. Parse ~/.claude/stats-cache.json once for all-time Claude baseline & 30d floor
+        let statsCacheURL = home.appendingPathComponent(".claude/stats-cache.json")
+        let statsObj: [String: Any]? = {
+            guard let data = try? Data(contentsOf: statsCacheURL),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return nil
+            }
+            return obj
+        }()
+
+        let statsLastComputedDate = statsObj?.nonEmptyStr("lastComputedDate")
+        let statsModelUsage = statsObj?.dict("modelUsage")
+        let hasStatsModelUsage = (statsModelUsage != nil && !(statsModelUsage?.isEmpty ?? true))
+
+        var statsBaseSessions = 0
+        var statsDayTokenMap: [String: Int] = [:]
+        var statsDayMessageMap: [String: Int] = [:]
+
+        if let statsObj {
+            if let firstStr = statsObj.nonEmptyStr("firstSessionDate"),
+               let firstD = parseDate(firstStr) {
+                claudeFirstDate = firstD
+            }
+
+            if let dailyActivity = statsObj["dailyActivity"] as? [[String: Any]] {
+                for entry in dailyActivity {
+                    guard let dateStr = entry.nonEmptyStr("date") else { continue }
+                    claudeActiveDaySet.insert(dateStr)
+                    let msgs = entry.int("messageCount") ?? 0
+                    statsDayMessageMap[dateStr] = msgs
+                    if dateStr.count >= 7 {
+                        let monthKey = String(dateStr.prefix(7))
+                        claudeMonthly[monthKey, default: MonthBucketSummary()].messages += msgs
+                    }
+                }
+            }
+
+            if let dailyModelTokens = statsObj["dailyModelTokens"] as? [[String: Any]] {
+                for entry in dailyModelTokens {
+                    guard let dateStr = entry.nonEmptyStr("date"),
+                          let tokensByModel = entry["tokensByModel"] as? [String: Any] else { continue }
+                    var statsTotal = 0
+                    for (_, val) in tokensByModel {
+                        if let n = val as? NSNumber {
+                            statsTotal += n.intValue
+                        }
+                    }
+                    statsDayTokenMap[dateStr] = statsTotal
+                    claudeActiveDaySet.insert(dateStr)
+                    if dateStr.count >= 7 {
+                        let monthKey = String(dateStr.prefix(7))
+                        claudeMonthly[monthKey, default: MonthBucketSummary()].tokens += statsTotal
+                    }
+                }
+            }
+
+            if hasStatsModelUsage, let statsModelUsage {
+                for (rawModel, rawInfo) in statsModelUsage {
+                    guard let info = rawInfo as? [String: Any] else { continue }
+                    let inp = info.int("inputTokens") ?? 0
+                    let out = info.int("outputTokens") ?? 0
+                    let cc = info.int("cacheCreationInputTokens") ?? 0
+                    let cr = info.int("cacheReadInputTokens") ?? 0
+                    claudeAllTime.input += inp
+                    claudeAllTime.output += out
+                    claudeAllTime.cacheCreation += cc
+                    claudeAllTime.cacheRead += cr
+
+                    let display = ClaudeFormatting.formatModelName(rawModel)
+                    claudeModelsAllTime[display, default: 0] += (inp + out + cc + cr)
+                }
+                claudeAllTime.messages = statsObj.int("totalMessages") ?? 0
+                statsBaseSessions = statsObj.int("totalSessions") ?? 0
+            }
+        }
+
+        var postStatsClaudeSessionIds = Set<String>()
+        var liveLastComputedClaudeTokens = 0
+        var liveLastComputedClaudeMessages = 0
+        var liveLastComputedClaudeModels: [String: Int] = [:]
+
         for cached in cache.values {
             var sessionHad5h = false
             var sessionHadToday = false
             var sessionHad7d = false
             var sessionHad30d = false
 
+            switch cached.source {
+            case .antigravity:
+                agyAllTime.addSummary(cached)
+                for (modelName, tok) in cached.modelTotals {
+                    agyModelsAllTime[modelName, default: 0] += tok
+                }
+                agyActiveDaySet.formUnion(cached.activeDayKeys)
+                for (monthKey, bucket) in cached.monthlyBuckets {
+                    agyMonthly[monthKey, default: MonthBucketSummary()].tokens += bucket.tokens
+                    agyMonthly[monthKey, default: MonthBucketSummary()].messages += bucket.messages
+                }
+                if let earliest = cached.earliestTimestamp {
+                    if agyFirstDate == nil || earliest < agyFirstDate! {
+                        agyFirstDate = earliest
+                    }
+                }
+
+            case .claude:
+                if !hasStatsModelUsage {
+                    claudeAllTime.addSummary(cached)
+                    for (modelName, tok) in cached.modelTotals {
+                        claudeModelsAllTime[modelName, default: 0] += tok
+                    }
+                    claudeActiveDaySet.formUnion(cached.activeDayKeys)
+                    for (monthKey, bucket) in cached.monthlyBuckets {
+                        claudeMonthly[monthKey, default: MonthBucketSummary()].tokens += bucket.tokens
+                        claudeMonthly[monthKey, default: MonthBucketSummary()].messages += bucket.messages
+                    }
+                    if let earliest = cached.earliestTimestamp {
+                        if claudeFirstDate == nil || earliest < claudeFirstDate! {
+                            claudeFirstDate = earliest
+                        }
+                    }
+                }
+                if cached.isRootTranscript, let cost = cached.costUSD, cost > 0 {
+                    claudeAllTime.cost += cost
+                }
+            }
+
             for rec in cached.records {
-                guard rec.timestamp >= cutoff30d else { continue }
                 let dayKey = localDayFormatter.string(from: rec.timestamp)
+                let monthKey = localMonthFormatter.string(from: rec.timestamp)
                 let tok = rec.totalTokens
 
                 switch cached.source {
                 case .claude:
+                    if hasStatsModelUsage, let lastDate = statsLastComputedDate {
+                        if dayKey > lastDate {
+                            claudeAllTime.add(rec, sessionId: cached.sessionId)
+                            postStatsClaudeSessionIds.insert(cached.sessionId)
+                            claudeActiveDaySet.insert(dayKey)
+                            claudeMonthly[monthKey, default: MonthBucketSummary()].tokens += tok
+                            claudeMonthly[monthKey, default: MonthBucketSummary()].messages += 1
+                            if !rec.model.isEmpty {
+                                let display = ClaudeFormatting.formatModelName(rec.model)
+                                claudeModelsAllTime[display, default: 0] += tok
+                            }
+                        } else if dayKey == lastDate {
+                            liveLastComputedClaudeTokens += tok
+                            liveLastComputedClaudeMessages += 1
+                            if !rec.model.isEmpty {
+                                let display = ClaudeFormatting.formatModelName(rec.model)
+                                liveLastComputedClaudeModels[display, default: 0] += tok
+                            }
+                        }
+                    }
+
+                    guard rec.timestamp >= cutoff30d else { continue }
                     claude30d.add(rec, sessionId: cached.sessionId)
                     sessionHad30d = true
                     if !rec.model.isEmpty {
@@ -1765,6 +2041,7 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
                     }
 
                 case .antigravity:
+                    guard rec.timestamp >= cutoff30d else { continue }
                     agy30d.add(rec, sessionId: cached.sessionId)
                     if !rec.model.isEmpty {
                         let display = ClaudeFormatting.formatModelName(rec.model)
@@ -1806,37 +2083,54 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             }
         }
 
-        // 3. Apply ~/.claude/stats-cache.json as floor for pruned historical Claude days within 30d
-        let statsCacheURL = home.appendingPathComponent(".claude/stats-cache.json")
-        if let statsData = try? Data(contentsOf: statsCacheURL),
-           let statsObj = (try? JSONSerialization.jsonObject(with: statsData)) as? [String: Any],
-           let dailyModelTokens = statsObj["dailyModelTokens"] as? [[String: Any]] {
-            for entry in dailyModelTokens {
-                guard let dateStr = entry.nonEmptyStr("date"),
-                      let idx = dayIndexById[dateStr],
-                      let tokensByModel = entry["tokensByModel"] as? [String: Any] else { continue }
+        // Reconcile any mid-day delta on statsLastComputedDate for all-time totals
+        if hasStatsModelUsage, let lastDate = statsLastComputedDate {
+            let statsLastTokens = statsDayTokenMap[lastDate] ?? 0
+            if liveLastComputedClaudeTokens > statsLastTokens {
+                let delta = liveLastComputedClaudeTokens - statsLastTokens
+                let outDelta = Int(Double(delta) * 0.02)
+                let inpDelta = Int(Double(delta) * 0.08)
+                let readDelta = max(0, delta - outDelta - inpDelta)
+                claudeAllTime.output += outDelta
+                claudeAllTime.input += inpDelta
+                claudeAllTime.cacheRead += readDelta
 
-                var statsTotal = 0
-                for (_, val) in tokensByModel {
-                    if let n = val as? NSNumber {
-                        statsTotal += n.intValue
-                    }
+                let monthKey = String(lastDate.prefix(7))
+                claudeMonthly[monthKey, default: MonthBucketSummary()].tokens += delta
+
+                let liveTotalModels = max(1, liveLastComputedClaudeModels.values.reduce(0, +))
+                for (modelName, tok) in liveLastComputedClaudeModels {
+                    let share = Int(Double(delta) * (Double(tok) / Double(liveTotalModels)))
+                    claudeModelsAllTime[modelName, default: 0] += share
                 }
-                let currentClaude = dayBuckets[idx].claudeTokens
-                if statsTotal > currentClaude {
-                    let delta = statsTotal - currentClaude
-                    dayBuckets[idx].claudeTokens = statsTotal
-                    let outDelta = Int(Double(delta) * 0.02)
-                    let inpDelta = Int(Double(delta) * 0.08)
-                    let readDelta = max(0, delta - outDelta - inpDelta)
-                    claude30d.output += outDelta
-                    claude30d.input += inpDelta
-                    claude30d.cacheRead += readDelta
-                    if dayBuckets[idx].date >= cutoff7d {
-                        claude7d.output += outDelta
-                        claude7d.input += inpDelta
-                        claude7d.cacheRead += readDelta
-                    }
+            }
+
+            let statsLastMsgs = statsDayMessageMap[lastDate] ?? 0
+            if liveLastComputedClaudeMessages > statsLastMsgs {
+                let msgDelta = liveLastComputedClaudeMessages - statsLastMsgs
+                claudeAllTime.messages += msgDelta
+                let monthKey = String(lastDate.prefix(7))
+                claudeMonthly[monthKey, default: MonthBucketSummary()].messages += msgDelta
+            }
+        }
+
+        // Apply stats-cache dailyModelTokens as floor for pruned historical Claude days within 30d
+        for (dateStr, statsTotal) in statsDayTokenMap {
+            guard let idx = dayIndexById[dateStr] else { continue }
+            let currentClaude = dayBuckets[idx].claudeTokens
+            if statsTotal > currentClaude {
+                let delta = statsTotal - currentClaude
+                dayBuckets[idx].claudeTokens = statsTotal
+                let outDelta = Int(Double(delta) * 0.02)
+                let inpDelta = Int(Double(delta) * 0.08)
+                let readDelta = max(0, delta - outDelta - inpDelta)
+                claude30d.output += outDelta
+                claude30d.input += inpDelta
+                claude30d.cacheRead += readDelta
+                if dayBuckets[idx].date >= cutoff7d {
+                    claude7d.output += outDelta
+                    claude7d.input += inpDelta
+                    claude7d.cacheRead += readDelta
                 }
             }
         }
@@ -1852,6 +2146,51 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             )
         }
 
+        // Build consecutive monthly history from earliest activity month through current month (capped at 18 months)
+        let currentMonthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? startOfToday
+        let earliestDateCandidates = [claudeFirstDate, agyFirstDate].compactMap { $0 }
+        let earliestMonthStart: Date = {
+            if let earliest = earliestDateCandidates.min() {
+                let start = cal.date(from: cal.dateComponents([.year, .month], from: earliest)) ?? currentMonthStart
+                let limit18 = cal.date(byAdding: .month, value: -17, to: currentMonthStart) ?? start
+                return max(start, limit18)
+            }
+            return currentMonthStart
+        }()
+
+        var monthlyHistory: [DailyTokenUsage] = []
+        var cursorMonth = earliestMonthStart
+        while cursorMonth <= currentMonthStart {
+            let monthId = localMonthFormatter.string(from: cursorMonth)
+            let cBucket = claudeMonthly[monthId] ?? MonthBucketSummary()
+            let aBucket = agyMonthly[monthId] ?? MonthBucketSummary()
+            monthlyHistory.append(DailyTokenUsage(
+                id: monthId,
+                date: cursorMonth,
+                claudeTokens: cBucket.tokens,
+                antigravityTokens: aBucket.tokens,
+                claudeMessages: cBucket.messages,
+                antigravityMessages: aBucket.messages
+            ))
+            guard let nextMonth = cal.date(byAdding: .month, value: 1, to: cursorMonth) else { break }
+            cursorMonth = nextMonth
+        }
+
+        let claudeAllTimeFrozen: AgentTokenBreakdown = {
+            if hasStatsModelUsage {
+                return AgentTokenBreakdown(
+                    inputTokens: claudeAllTime.input,
+                    outputTokens: claudeAllTime.output,
+                    cacheCreationTokens: claudeAllTime.cacheCreation,
+                    cacheReadTokens: claudeAllTime.cacheRead,
+                    messages: claudeAllTime.messages,
+                    sessions: statsBaseSessions + postStatsClaudeSessionIds.count,
+                    costUSD: claudeAllTime.cost
+                )
+            }
+            return claudeAllTime.freeze()
+        }()
+
         let claudeModelSource = claudeModels7d.isEmpty ? claudeModels30d : claudeModels7d
         let topModelsClaude = claudeModelSource
             .sorted { $0.value > $1.value }
@@ -1864,23 +2203,52 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             .prefix(4)
             .map { ClaudeModelUsage(name: $0.key, tokens: $0.value) }
 
+        let topModelsAllTimeClaude = claudeModelsAllTime
+            .sorted { $0.value > $1.value }
+            .prefix(4)
+            .map { ClaudeModelUsage(name: $0.key, tokens: $0.value) }
+
+        let topModelsAllTimeAgy = agyModelsAllTime
+            .sorted { $0.value > $1.value }
+            .prefix(4)
+            .map { ClaudeModelUsage(name: $0.key, tokens: $0.value) }
+
+        let allActiveDaysSet = claudeActiveDaySet.union(agyActiveDaySet)
+
         return ClaudeLocalPlanUsage(
             claude5h: claude5h.freeze(),
             claudeToday: claudeToday.freeze(),
             claude7d: claude7d.freeze(),
             claude30d: claude30d.freeze(),
+            claudeAllTime: claudeAllTimeFrozen,
             agy5h: agy5h.freeze(),
             agyToday: agyToday.freeze(),
             agy7d: agy7d.freeze(),
             agy30d: agy30d.freeze(),
+            agyAllTime: agyAllTime.freeze(),
             dailyHistory: dailyHistory,
+            monthlyHistory: monthlyHistory,
             topModelsClaude: topModelsClaude,
             topModelsAgy: topModelsAgy,
+            topModelsAllTimeClaude: topModelsAllTimeClaude,
+            topModelsAllTimeAgy: topModelsAllTimeAgy,
+            claudeActiveDays: claudeActiveDaySet.count,
+            agyActiveDays: agyActiveDaySet.count,
+            allActiveDays: allActiveDaysSet.count,
+            claudeFirstDate: claudeFirstDate,
+            agyFirstDate: agyFirstDate,
             updatedAt: now
         )
     }
 
-    private func updateClaudeCacheIfNeeded(path: String, mtime: Date, size: UInt64, sessionId: String, isRoot: Bool) {
+    private func updateClaudeCacheIfNeeded(
+        path: String,
+        mtime: Date,
+        size: UInt64,
+        sessionId: String,
+        isRoot: Bool,
+        retainRecordsSince: Date
+    ) {
         if let existing = cache[path], existing.mtime == mtime, existing.size == size {
             return
         }
@@ -1889,7 +2257,7 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         let text = String(decoding: data, as: UTF8.self)
 
         var indexByKey: [String: Int] = [:]
-        var records: [TurnRecord] = []
+        var dedupRecords: [TurnRecord] = []
         var costUSD: Double?
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
@@ -1928,14 +2296,48 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
 
             let dedupKey = msg.nonEmptyStr("id") ?? obj.nonEmptyStr("uuid") ?? ""
             if !dedupKey.isEmpty, let existingIdx = indexByKey[dedupKey] {
-                if rec.totalTokens >= records[existingIdx].totalTokens {
-                    records[existingIdx] = rec
+                if rec.totalTokens >= dedupRecords[existingIdx].totalTokens {
+                    dedupRecords[existingIdx] = rec
                 }
             } else {
                 if !dedupKey.isEmpty {
-                    indexByKey[dedupKey] = records.count
+                    indexByKey[dedupKey] = dedupRecords.count
                 }
-                records.append(rec)
+                dedupRecords.append(rec)
+            }
+        }
+
+        var sumInp = 0
+        var sumOut = 0
+        var sumCreate = 0
+        var sumRead = 0
+        var monthlyBuckets: [String: MonthBucketSummary] = [:]
+        var modelTotals: [String: Int] = [:]
+        var activeDayKeys = Set<String>()
+        var earliestTimestamp: Date? = nil
+        var retainedRecords: [TurnRecord] = []
+
+        for rec in dedupRecords {
+            sumInp += rec.inputTokens
+            sumOut += rec.outputTokens
+            sumCreate += rec.cacheCreation
+            sumRead += rec.cacheRead
+
+            let dayKey = localDayFormatter.string(from: rec.timestamp)
+            let monthKey = localMonthFormatter.string(from: rec.timestamp)
+            activeDayKeys.insert(dayKey)
+            monthlyBuckets[monthKey, default: MonthBucketSummary()].tokens += rec.totalTokens
+            monthlyBuckets[monthKey, default: MonthBucketSummary()].messages += 1
+
+            if !rec.model.isEmpty {
+                let display = ClaudeFormatting.formatModelName(rec.model)
+                modelTotals[display, default: 0] += rec.totalTokens
+            }
+            if earliestTimestamp == nil || rec.timestamp < earliestTimestamp! {
+                earliestTimestamp = rec.timestamp
+            }
+            if rec.timestamp >= retainRecordsSince {
+                retainedRecords.append(rec)
             }
         }
 
@@ -1946,11 +2348,26 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             sessionId: sessionId,
             isRootTranscript: isRoot,
             costUSD: costUSD,
-            records: records
+            records: retainedRecords,
+            summaryInput: sumInp,
+            summaryOutput: sumOut,
+            summaryCacheCreation: sumCreate,
+            summaryCacheRead: sumRead,
+            summaryMessages: dedupRecords.count,
+            monthlyBuckets: monthlyBuckets,
+            modelTotals: modelTotals,
+            activeDayKeys: activeDayKeys,
+            earliestTimestamp: earliestTimestamp
         )
     }
 
-    private func updateAgyCacheIfNeeded(path: String, mtime: Date, size: UInt64, sessionId: String) {
+    private func updateAgyCacheIfNeeded(
+        path: String,
+        mtime: Date,
+        size: UInt64,
+        sessionId: String,
+        retainRecordsSince: Date
+    ) {
         if let existing = cache[path], existing.mtime == mtime, existing.size == size {
             return
         }
@@ -1958,7 +2375,15 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
         guard let data = FileManager.default.contents(atPath: path) else { return }
         let text = String(decoding: data, as: UTF8.self)
 
-        var records: [TurnRecord] = []
+        var sumInp = 0
+        var sumOut = 0
+        var sumRead = 0
+        var sumMessages = 0
+        var monthlyBuckets: [String: MonthBucketSummary] = [:]
+        var modelTotals: [String: Int] = [:]
+        var activeDayKeys = Set<String>()
+        var earliestTimestamp: Date? = nil
+        var retainedRecords: [TurnRecord] = []
 
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
             guard let lineData = rawLine.data(using: .utf8),
@@ -1972,15 +2397,37 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             let out = obj.int("output_tokens") ?? 0
             let read = obj.int("cache_read_tokens") ?? 0
             let model = obj.nonEmptyStr("model") ?? ""
+            let tok = inp + out + read
 
-            records.append(TurnRecord(
-                timestamp: ts,
-                model: model,
-                inputTokens: inp,
-                outputTokens: out,
-                cacheCreation: 0,
-                cacheRead: read
-            ))
+            sumInp += inp
+            sumOut += out
+            sumRead += read
+            sumMessages += 1
+
+            let dayKey = localDayFormatter.string(from: ts)
+            let monthKey = localMonthFormatter.string(from: ts)
+            activeDayKeys.insert(dayKey)
+            monthlyBuckets[monthKey, default: MonthBucketSummary()].tokens += tok
+            monthlyBuckets[monthKey, default: MonthBucketSummary()].messages += 1
+
+            if !model.isEmpty {
+                let display = ClaudeFormatting.formatModelName(model)
+                modelTotals[display, default: 0] += tok
+            }
+            if earliestTimestamp == nil || ts < earliestTimestamp! {
+                earliestTimestamp = ts
+            }
+
+            if ts >= retainRecordsSince {
+                retainedRecords.append(TurnRecord(
+                    timestamp: ts,
+                    model: model,
+                    inputTokens: inp,
+                    outputTokens: out,
+                    cacheCreation: 0,
+                    cacheRead: read
+                ))
+            }
         }
 
         cache[path] = CachedFile(
@@ -1990,7 +2437,16 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             sessionId: sessionId,
             isRootTranscript: true,
             costUSD: nil,
-            records: records
+            records: retainedRecords,
+            summaryInput: sumInp,
+            summaryOutput: sumOut,
+            summaryCacheCreation: 0,
+            summaryCacheRead: sumRead,
+            summaryMessages: sumMessages,
+            monthlyBuckets: monthlyBuckets,
+            modelTotals: modelTotals,
+            activeDayKeys: activeDayKeys,
+            earliestTimestamp: earliestTimestamp
         )
     }
 }
