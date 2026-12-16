@@ -1181,6 +1181,8 @@ struct ExpandedIslandView: View {
             return Color(red: 0.22, green: 0.90, blue: 0.48)
         case .claudeCode:
             if claude.urgentCount > 0 { return Color(red: 1.0, green: 0.42, blue: 0.40) }
+            if claude.agyWorkingCount > 0 && claude.claudeWorkingCount == 0 { return AgentSessionSource.antigravity.color }
+            if claude.workingCount > 0 { return Color(red: 0.30, green: 0.90, blue: 0.56) }
             if claude.attentionCount > 0 { return Color(red: 0.25, green: 0.88, blue: 0.80) }
             return Color(red: 0.30, green: 0.90, blue: 0.56)
         case .stopwatch, .caffeine, .ambientSound, .screenClean:

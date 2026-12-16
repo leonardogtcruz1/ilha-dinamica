@@ -542,15 +542,43 @@ struct ClaudeCodeExpandedView: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 6) {
-                VStack(alignment: .trailing, spacing: 1.5) {
-                    if let pct = session.contextPct {
-                        Text("\(Int(pct.rounded()))% ctx")
-                            .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(contextColor(pct: pct))
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 5) {
+                        if let tok = session.sessionTokens, tok > 0 {
+                            let billable = session.sessionBillableTokens ?? tok
+                            Text("\(ClaudeFormatting.formatTokens(tok)) tok")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(cat == .working ? session.source.color : Color.white.opacity(0.78))
+                                .contentTransition(.numericText())
+                                .help("Tokens gastos nesta sessão: \(ClaudeFormatting.formatTokens(tok)) (\(ClaudeFormatting.formatTokens(billable)) novos)")
+                        }
+                        if let pct = session.contextPct {
+                            let ctxHelp: String = {
+                                if let ctxTok = session.contextTokens, let win = session.contextWindow {
+                                    return "Janela de contexto: \(Int(pct.rounded()))% preenchida (\(ClaudeFormatting.formatTokens(ctxTok)) / \(ClaudeFormatting.formatTokens(win)))"
+                                }
+                                return "Janela de contexto: \(Int(pct.rounded()))% preenchida"
+                            }()
+                            Text("\(Int(pct.rounded()))% ctx")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(contextColor(pct: pct))
+                                .help(ctxHelp)
+                        }
                     }
-                    Text(ClaudeFormatting.formatRelativeTime(session.lastEventAt, now: claude.now))
-                        .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.42))
+
+                    HStack(spacing: 4) {
+                        if let cost = session.costUSD, cost > 0 {
+                            Text(ClaudeFormatting.formatCost(cost))
+                                .font(.system(size: 8.5, weight: .medium, design: .rounded).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.46))
+                            Text("·")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(Color.white.opacity(0.32))
+                        }
+                        Text(ClaudeFormatting.formatRelativeTime(session.lastEventAt, now: claude.now))
+                            .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.42))
+                    }
                 }
 
                 Button {

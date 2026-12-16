@@ -174,6 +174,8 @@ struct ClaudeSession: Identifiable {
     var contextTokens: Int?
     var contextWindow: Int?
     var contextPct: Double?
+    var sessionTokens: Int?
+    var sessionBillableTokens: Int?
     var costUSD: Double?
     var pid: Int32?
     var termProgram: String?
@@ -463,6 +465,11 @@ struct AgentEnvironmentalImpact: Equatable {
     }
 }
 
+struct SessionTokenTotals: Equatable {
+    let total: Int
+    let billable: Int
+}
+
 struct ClaudeLocalPlanUsage: Equatable {
     let claude5h: AgentTokenBreakdown
     let claudeToday: AgentTokenBreakdown
@@ -487,6 +494,7 @@ struct ClaudeLocalPlanUsage: Equatable {
     let allActiveDays: Int
     let claudeFirstDate: Date?
     let agyFirstDate: Date?
+    let sessionTotals: [String: SessionTokenTotals]
     let updatedAt: Date
 
     func breakdown(for period: AgentUsagePeriod, filter: AgentSourceFilter) -> AgentTokenBreakdown {
@@ -1164,6 +1172,12 @@ private final class ClaudeHookConnectionHandler {
 
 // MARK: - Transcript Reader & Local Usage Tracker
 
+private enum ClaudeTranscriptTailState: Equatable {
+    case working
+    case interrupted(Date?)
+    case completed(Date?)
+}
+
 private struct ClaudeTranscriptSnapshot {
     var title: String?
     var lastPrompt: String?
@@ -1173,9 +1187,59 @@ private struct ClaudeTranscriptSnapshot {
     var contextWindow: Int?
     var costUSD: Double?
     var cwd: String?
+    var tailState: ClaudeTranscriptTailState?
 }
 
 private enum ClaudeTranscriptReader {
+    private static func parseISOTimestamp(_ str: String?) -> Date? {
+        guard let str, !str.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: str) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: str)
+    }
+
+    private static func isUserInterruptMessage(_ msg: [String: Any]) -> Bool {
+        if let str = msg.str("content"), str.contains("[Request interrupted by user") {
+            return true
+        }
+        guard let blocks = msg.arr("content") else { return false }
+        for block in blocks {
+            let blockType = block.str("type")
+            if blockType == "text",
+               let txt = block.str("text"),
+               txt.contains("[Request interrupted by user") {
+                return true
+            }
+            if blockType == "tool_result", block.bool("is_error") == true {
+                if let errStr = block.str("content"),
+                   errStr.contains("Request interrupted by user") || errStr.contains("The user doesn't want to proceed") {
+                    return true
+                }
+                if let nested = block.arr("content") {
+                    for sub in nested where sub.str("type") == "text" {
+                        if let txt = sub.str("text"),
+                           txt.contains("Request interrupted by user") || txt.contains("The user doesn't want to proceed") {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isNonPromptUserContent(_ content: String) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("[Request interrupted by user")
+            || trimmed.hasPrefix("<local-command-caveat>")
+            || trimmed.hasPrefix("<bash-input>")
+            || trimmed.hasPrefix("<bash-stdout>")
+            || trimmed.hasPrefix("<bash-stderr>")
+    }
+
     static func readTail(path: String, maxBytes: UInt64 = 512 * 1024) -> ClaudeTranscriptSnapshot? {
         guard let fh = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? fh.close() }
@@ -1213,6 +1277,34 @@ private enum ClaudeTranscriptReader {
 
             let type = obj.str("type")
 
+            if snapshot.tailState == nil {
+                if type == "user" {
+                    if let msg = obj.dict("message") {
+                        if isUserInterruptMessage(msg) {
+                            snapshot.tailState = .interrupted(parseISOTimestamp(obj.nonEmptyStr("timestamp")))
+                        } else if let str = msg.nonEmptyStr("content"),
+                                  str.hasPrefix("<local-command-caveat>") || str.hasPrefix("<bash-stdout>") || str.hasPrefix("<bash-stderr>") {
+                            // Ignore local shell wrapper metadata when determining live tail state
+                        } else {
+                            snapshot.tailState = .working
+                        }
+                    }
+                } else if type == "assistant" {
+                    if obj.dict("message")?.nonEmptyStr("stop_reason") == "end_turn" {
+                        snapshot.tailState = .completed(parseISOTimestamp(obj.nonEmptyStr("timestamp")))
+                    } else {
+                        snapshot.tailState = .working
+                    }
+                } else if type == "system" {
+                    let sub = obj.nonEmptyStr("subtype")
+                    if sub == "turn_duration" || sub == "stop_hook_summary" {
+                        snapshot.tailState = .completed(parseISOTimestamp(obj.nonEmptyStr("timestamp")))
+                    }
+                } else if type == "api-request" {
+                    snapshot.tailState = .working
+                }
+            }
+
             if snapshot.cwd == nil, let cwd = obj.nonEmptyStr("cwd") {
                 snapshot.cwd = cwd
             }
@@ -1246,7 +1338,9 @@ private enum ClaudeTranscriptReader {
                     }
                 }
             } else if type == "user", snapshot.lastPrompt == nil {
-                if let msg = obj.dict("message"), let content = msg.nonEmptyStr("content") {
+                if let msg = obj.dict("message"),
+                   let content = msg.nonEmptyStr("content"),
+                   !isNonPromptUserContent(content) {
                     snapshot.lastPrompt = content
                 }
             }
@@ -1350,7 +1444,9 @@ private struct ClaudeAgyConversationSummary {
     let cwd: String
     let projectName: String
     let isRunning: Bool
+    let notFullyIdle: Bool
     let lastModifiedAt: Date
+    let transcriptModifiedAt: Date?
     let runningSubagents: Int
     let transcriptPath: String
 }
@@ -1409,11 +1505,14 @@ private enum ClaudeAntigravityScanner {
         var summaries: [ClaudeAgyConversationSummary] = []
 
         var stmt: OpaquePointer?
-        let sql = "SELECT conversation_id, title, preview, status, workspace_uris, last_modified_time FROM conversation_summaries WHERE parent_conversation_id = '' AND killed = 0 ORDER BY last_modified_time DESC LIMIT 60"
+        let sql = "SELECT conversation_id, title, preview, status, workspace_uris, last_modified_time, not_fully_idle FROM conversation_summaries WHERE parent_conversation_id = '' AND killed = 0 ORDER BY last_modified_time DESC LIMIT 60"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             return []
         }
         defer { sqlite3_finalize(stmt) }
+
+        let fm = FileManager.default
+        var rowIndex = 0
 
         while sqlite3_step(stmt) == SQLITE_ROW {
             guard let idPtr = sqlite3_column_text(stmt, 0) else { continue }
@@ -1423,6 +1522,7 @@ private enum ClaudeAntigravityScanner {
             let status = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
             let workspacesJSON = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
             let modifiedStr = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
+            let notFullyIdle = (sqlite3_column_int(stmt, 6) != 0)
 
             let modifiedAt = parseSQLiteTimestamp(modifiedStr) ?? Date.distantPast
             guard modifiedAt >= cutoff else { continue }
@@ -1434,13 +1534,25 @@ private enum ClaudeAntigravityScanner {
                 .appendingPathComponent(".gemini/antigravity/brain/\(id)/.system_generated/logs/transcript.jsonl")
                 .path
 
+            let isStatusRunning = (status == "CASCADE_RUN_STATUS_RUNNING") || notFullyIdle
+            var transcriptModifiedAt: Date? = nil
+            if rowIndex < 6 || isStatusRunning {
+                if let attrs = try? fm.attributesOfItem(atPath: transcriptPath),
+                   let tDate = attrs[.modificationDate] as? Date {
+                    transcriptModifiedAt = tDate
+                }
+            }
+            rowIndex += 1
+
             summaries.append(ClaudeAgyConversationSummary(
                 id: id,
                 title: title,
                 cwd: cwd,
                 projectName: projectName.isEmpty ? cwd : projectName,
-                isRunning: status == "CASCADE_RUN_STATUS_RUNNING",
+                isRunning: isStatusRunning,
+                notFullyIdle: notFullyIdle,
                 lastModifiedAt: modifiedAt,
+                transcriptModifiedAt: transcriptModifiedAt,
                 runningSubagents: subagentCounts[id] ?? 0,
                 transcriptPath: transcriptPath
             ))
@@ -1709,6 +1821,71 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
                 self.cache = self.cache.filter { $0.value.mtime < cutoff30d }
             }
             let result = self.performScan()
+            DispatchQueue.main.async {
+                completion(result)
+            }
+        }
+    }
+
+    func readSessionTotals(
+        sessionId: String,
+        transcriptPath: String,
+        source: AgentSessionSource,
+        completion: @escaping (SessionTokenTotals?) -> Void
+    ) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let cal = Calendar.current
+            let startOfToday = cal.startOfDay(for: Date())
+            let cutoff30d = cal.date(byAdding: .day, value: -29, to: startOfToday) ?? Date().addingTimeInterval(-30 * 86400)
+
+            var pathsToCheck: [(path: String, isRoot: Bool)] = [(transcriptPath, true)]
+            if source == .claudeCode {
+                let rootURL = URL(fileURLWithPath: transcriptPath)
+                let subagentsDir = rootURL.deletingPathExtension().appendingPathComponent("subagents", isDirectory: true)
+                if let subFiles = try? FileManager.default.contentsOfDirectory(
+                    at: subagentsDir,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for subFile in subFiles where subFile.pathExtension == "jsonl" {
+                        pathsToCheck.append((subFile.path, false))
+                    }
+                }
+            }
+
+            for item in pathsToCheck {
+                guard let meta = self.fileModAndSize(atPath: item.path) else { continue }
+                if source == .claudeCode {
+                    self.updateClaudeCacheIfNeeded(
+                        path: item.path,
+                        mtime: meta.mtime,
+                        size: meta.size,
+                        sessionId: sessionId,
+                        isRoot: item.isRoot,
+                        retainRecordsSince: cutoff30d
+                    )
+                } else {
+                    self.updateAgyCacheIfNeeded(
+                        path: item.path,
+                        mtime: meta.mtime,
+                        size: meta.size,
+                        sessionId: sessionId,
+                        retainRecordsSince: cutoff30d
+                    )
+                }
+            }
+
+            var totalSum = 0
+            var billableSum = 0
+            var found = false
+            for cached in self.cache.values where cached.sessionId == sessionId {
+                found = true
+                let billable = cached.summaryInput + cached.summaryOutput + cached.summaryCacheCreation
+                billableSum += billable
+                totalSum += billable + cached.summaryCacheRead
+            }
+            let result = found ? SessionTokenTotals(total: totalSum, billable: billableSum) : nil
             DispatchQueue.main.async {
                 completion(result)
             }
@@ -2215,6 +2392,20 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
 
         let allActiveDaysSet = claudeActiveDaySet.union(agyActiveDaySet)
 
+        var sessionTotals: [String: SessionTokenTotals] = [:]
+        for cached in cache.values {
+            let billable = cached.summaryInput + cached.summaryOutput + cached.summaryCacheCreation
+            let total = billable + cached.summaryCacheRead
+            if let existing = sessionTotals[cached.sessionId] {
+                sessionTotals[cached.sessionId] = SessionTokenTotals(
+                    total: existing.total + total,
+                    billable: existing.billable + billable
+                )
+            } else {
+                sessionTotals[cached.sessionId] = SessionTokenTotals(total: total, billable: billable)
+            }
+        }
+
         return ClaudeLocalPlanUsage(
             claude5h: claude5h.freeze(),
             claudeToday: claudeToday.freeze(),
@@ -2237,6 +2428,7 @@ private final class ClaudeUsageTracker: @unchecked Sendable {
             allActiveDays: allActiveDaysSet.count,
             claudeFirstDate: claudeFirstDate,
             agyFirstDate: agyFirstDate,
+            sessionTotals: sessionTotals,
             updatedAt: now
         )
     }
@@ -2507,8 +2699,17 @@ final class ClaudeCodeMonitorService: ObservableObject {
     private var isScanningProcesses = false
     private var claudeRecent: [ClaudeRecentSession] = []
     private var agyRecent: [ClaudeRecentSession] = []
+    private struct ActiveToolCall {
+        let key: String
+        let toolName: String
+        let description: String
+        let startedAt: Date
+    }
+
     private var agyLastHookAt: [String: Date] = [:]
     private var agyLastStopAt: [String: Date] = [:]
+    private var activeToolsBySession: [String: [ActiveToolCall]] = [:]
+    private var claudeLastWorkStartAt: [String: Date] = [:]
     private var dismissedSessions: [String: Date] = [:]
     private var lastDebouncedUsageRefreshAt: Date = .distantPast
 
@@ -2643,6 +2844,18 @@ final class ClaudeCodeMonitorService: ObservableObject {
 
     var workingCount: Int {
         sessions.values.filter { effectiveState(for: $0) == .working }.count
+    }
+
+    var claudeWorkingCount: Int {
+        sessions.values.filter { $0.source == .claudeCode && effectiveState(for: $0) == .working }.count
+    }
+
+    var agyWorkingCount: Int {
+        sessions.values.filter { $0.source == .antigravity && effectiveState(for: $0) == .working }.count
+    }
+
+    var hasYourTurnSession: Bool {
+        sessions.values.contains { effectiveState(for: $0) == .yourTurn }
     }
 
     var urgentCount: Int {
@@ -2824,7 +3037,10 @@ final class ClaudeCodeMonitorService: ObservableObject {
                     "cwd": s.cwd,
                     "model": s.model ?? "",
                     "activity": s.activity,
-                    "pendingCount": self.pendingRequests(for: s.id).count
+                    "pendingCount": self.pendingRequests(for: s.id).count,
+                    "sessionTokens": s.sessionTokens ?? 0,
+                    "contextPct": s.contextPct ?? 0,
+                    "activeTools": self.activeToolsBySession[s.id]?.count ?? 0
                 ]
             }
             reply(items)
@@ -2893,12 +3109,12 @@ final class ClaudeCodeMonitorService: ObservableObject {
                 self?.scanRunningClaudeProcesses()
             }
         }
-        agySyncTimer = scheduleCommonTimer(interval: 5.0) { [weak self] in
+        agySyncTimer = scheduleCommonTimer(interval: 2.5) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.syncAntigravitySummaries()
             }
         }
-        transcriptTimer = scheduleCommonTimer(interval: 10.0) { [weak self] in
+        transcriptTimer = scheduleCommonTimer(interval: 3.0) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshAllLiveTranscripts()
                 self?.loadCachedRateLimits()
@@ -3041,6 +3257,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
 
         switch event {
         case "SessionStart":
+            activeToolsBySession.removeValue(forKey: id)
+            claudeLastWorkStartAt.removeValue(forKey: id)
             sessions[id]?.state = .idle
             sessions[id]?.activity = "Sessão iniciada"
             if let m = payload.nonEmptyStr("model"), sessions[id]?.hasStatuslineModel == false {
@@ -3052,6 +3270,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
             refreshTranscript(for: id)
 
         case "UserPromptSubmit":
+            activeToolsBySession.removeValue(forKey: id)
+            claudeLastWorkStartAt[id] = Date()
             sessions[id]?.state = .working
             if let prompt = payload.nonEmptyStr("prompt") {
                 sessions[id]?.lastPrompt = prompt
@@ -3060,16 +3280,37 @@ final class ClaudeCodeMonitorService: ObservableObject {
             sessions[id]?.hasPermissionPromptInTerminal = false
 
         case "PreToolUse":
+            let nowTs = Date()
+            claudeLastWorkStartAt[id] = nowTs
+            let desc = Self.describeTool(toolName, input: toolInput)
+            let key = payload.nonEmptyStr("tool_use_id") ?? "\(toolName)-\(UUID().uuidString)"
+            var tools = (activeToolsBySession[id] ?? []).filter { nowTs.timeIntervalSince($0.startedAt) < 1800 && $0.key != key }
+            tools.append(ActiveToolCall(key: key, toolName: toolName, description: desc, startedAt: nowTs))
+            activeToolsBySession[id] = tools
             sessions[id]?.state = .working
-            sessions[id]?.activity = Self.describeTool(toolName, input: toolInput)
+            sessions[id]?.activity = Self.describeActiveTools(tools)
 
         case "PostToolUse", "PostToolUseFailure", "PermissionDenied":
+            let nowTs = Date()
+            var tools = (activeToolsBySession[id] ?? []).filter { nowTs.timeIntervalSince($0.startedAt) < 1800 }
+            if let toolUseId = payload.nonEmptyStr("tool_use_id") {
+                tools.removeAll { $0.key == toolUseId }
+            } else if !toolName.isEmpty, let idx = tools.firstIndex(where: { $0.toolName == toolName }) {
+                tools.remove(at: idx)
+            }
+            if tools.isEmpty {
+                activeToolsBySession.removeValue(forKey: id)
+                sessions[id]?.activity = "Pensando…"
+            } else {
+                activeToolsBySession[id] = tools
+                sessions[id]?.activity = Self.describeActiveTools(tools)
+            }
             sessions[id]?.state = .working
-            sessions[id]?.activity = "Pensando…"
             let stale = pending.filter { $0.sessionId == id && $0.kind == .permission && $0.toolName == toolName }
             for req in stale {
                 release(req)
             }
+            refreshTranscript(for: id)
             scheduleDebouncedUsageRefresh()
 
         case "Notification":
@@ -3085,12 +3326,14 @@ final class ClaudeCodeMonitorService: ObservableObject {
                     onNeedsAttention?(id, nil, .claudeCode, projectName, kindLabel, msg, false)
                 }
             } else if ntype == "idle_prompt" {
+                activeToolsBySession.removeValue(forKey: id)
                 if sessions[id]?.state != .ended {
                     sessions[id]?.state = .yourTurn
                 }
             }
 
         case "Stop":
+            activeToolsBySession.removeValue(forKey: id)
             let bgTasks = payload.anyArr("background_tasks") ?? []
             if let lastMsg = payload.nonEmptyStr("last_assistant_message") {
                 sessions[id]?.lastAssistantMessage = lastMsg
@@ -3109,12 +3352,15 @@ final class ClaudeCodeMonitorService: ObservableObject {
             refreshLocalUsage()
 
         case "StopFailure":
+            activeToolsBySession.removeValue(forKey: id)
             sessions[id]?.state = .error
             sessions[id]?.activity = payload.nonEmptyStr("error")
                 ?? payload.nonEmptyStr("message")
                 ?? "Erro na resposta"
 
         case "SessionEnd":
+            activeToolsBySession.removeValue(forKey: id)
+            claudeLastWorkStartAt.removeValue(forKey: id)
             sessions[id]?.state = .ended
             sessions[id]?.activity = "Sessão encerrada"
             let orphans = pending.filter { $0.sessionId == id }
@@ -3269,6 +3515,7 @@ final class ClaudeCodeMonitorService: ObservableObject {
             for req in stale {
                 release(req)
             }
+            refreshAgyTranscript(for: id)
             scheduleDebouncedUsageRefresh()
 
         case "Stop":
@@ -3824,6 +4071,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
         } else {
             dismissedSessions[id] = Date()
         }
+        activeToolsBySession.removeValue(forKey: id)
+        claudeLastWorkStartAt.removeValue(forKey: id)
         let orphans = pending.filter { $0.sessionId == id }
         for req in orphans {
             release(req)
@@ -4028,6 +4277,20 @@ final class ClaudeCodeMonitorService: ObservableObject {
                 contextPct = (Double(tok) / Double(win)) * 100.0
             }
 
+            let initialState: ClaudeSessionState
+            let initialActivity: String
+            switch snap?.tailState {
+            case .interrupted:
+                initialState = .idle
+                initialActivity = "Interrompido pelo usuário"
+            case .completed:
+                initialState = recentlyActive ? .yourTurn : .idle
+                initialActivity = recentlyActive ? "Aguardando sua instrução" : "Em aberto no terminal"
+            default:
+                initialState = recentlyActive ? .working : .idle
+                initialActivity = recentlyActive ? "Processando…" : "Em aberto no terminal"
+            }
+
             sessions[sid] = ClaudeSession(
                 id: sid,
                 cwd: item.cwd,
@@ -4037,8 +4300,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
                 hasStatuslineModel: false,
                 effort: nil,
                 permissionMode: nil,
-                state: recentlyActive ? .working : .idle,
-                activity: recentlyActive ? "Processando…" : "Em aberto no terminal",
+                state: initialState,
+                activity: initialActivity,
                 lastPrompt: snap?.lastPrompt,
                 lastAssistantMessage: snap?.lastAssistantMessage,
                 contextTokens: snap?.contextTokens,
@@ -4062,6 +4325,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
             guard session.source == .claudeCode, session.state != .ended, let pid = session.pid else { continue }
             if !Self.isClaudeProcess(pid) {
                 if kill(pid, 0) != 0 && errno == ESRCH {
+                    activeToolsBySession.removeValue(forKey: id)
+                    claudeLastWorkStartAt.removeValue(forKey: id)
                     session.state = .ended
                     session.activity = "Processo encerrado"
                     sessions[id] = session
@@ -4093,20 +4358,59 @@ final class ClaudeCodeMonitorService: ObservableObject {
             guard let snap = ClaudeTranscriptReader.readTail(path: path) else { return }
             DispatchQueue.main.async {
                 guard let self, var s = self.sessions[sessionId] else { return }
-                if s.title == nil, let t = snap.title { s.title = t }
-                if s.lastPrompt == nil, let lp = snap.lastPrompt { s.lastPrompt = lp }
-                if s.lastAssistantMessage == nil, let am = snap.lastAssistantMessage { s.lastAssistantMessage = am }
-                if !s.hasStatuslineModel, s.model == nil, let m = snap.model {
+                if let t = snap.title { s.title = t }
+                if let lp = snap.lastPrompt { s.lastPrompt = lp }
+                if let am = snap.lastAssistantMessage { s.lastAssistantMessage = am }
+                if !s.hasStatuslineModel, let m = snap.model {
                     s.model = ClaudeFormatting.formatModelName(m)
                 }
-                if s.contextTokens == nil, let tok = snap.contextTokens { s.contextTokens = tok }
-                if s.contextWindow == nil, let win = snap.contextWindow { s.contextWindow = win }
-                if s.contextPct == nil, let tok = s.contextTokens, let win = s.contextWindow, win > 0 {
+                if let tok = snap.contextTokens { s.contextTokens = tok }
+                if let win = snap.contextWindow { s.contextWindow = win }
+                if let tok = s.contextTokens, let win = s.contextWindow, win > 0 {
                     s.contextPct = (Double(tok) / Double(win)) * 100.0
                 }
-                if s.costUSD == nil, let c = snap.costUSD { s.costUSD = c }
+                if let c = snap.costUSD { s.costUSD = c }
+
+                if s.source == .claudeCode,
+                   s.state == .working,
+                   !self.pending.contains(where: { $0.sessionId == sessionId }) {
+                    let workAnchor = self.claudeLastWorkStartAt[sessionId] ?? s.startedAt
+                    switch snap.tailState {
+                    case .interrupted(let ts):
+                        let isRelevant = ts.map { $0 >= workAnchor.addingTimeInterval(-2.0) }
+                            ?? (Date().timeIntervalSince(s.lastEventAt) >= 4.0)
+                        if isRelevant {
+                            self.activeToolsBySession.removeValue(forKey: sessionId)
+                            s.state = .idle
+                            s.activity = "Interrompido pelo usuário"
+                            if let ts, ts > s.lastEventAt {
+                                s.lastEventAt = ts
+                            }
+                        }
+                    case .completed(let ts):
+                        let hasRunningTools = !(self.activeToolsBySession[sessionId]?.isEmpty ?? true)
+                        let isAfterWork = ts.map { $0 >= workAnchor.addingTimeInterval(0.5) } ?? false
+                        if !hasRunningTools && s.subagentsRunning == 0 && isAfterWork && Date().timeIntervalSince(s.lastEventAt) >= 4.0 {
+                            self.activeToolsBySession.removeValue(forKey: sessionId)
+                            s.state = .yourTurn
+                            s.activity = "Aguardando sua instrução"
+                            if let ts, ts > s.lastEventAt {
+                                s.lastEventAt = ts
+                            }
+                        }
+                    default:
+                        break
+                    }
+                }
+
                 self.sessions[sessionId] = s
             }
+        }
+        usageTracker.readSessionTotals(sessionId: sessionId, transcriptPath: path, source: .claudeCode) { [weak self] totals in
+            guard let self, let totals, var s = self.sessions[sessionId] else { return }
+            s.sessionTokens = totals.total
+            s.sessionBillableTokens = totals.billable
+            self.sessions[sessionId] = s
         }
     }
 
@@ -4117,8 +4421,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, var s = self.sessions[sessionId] else { return }
                 if let m = snap.model { s.model = m }
-                if s.lastPrompt == nil, let lp = snap.lastPrompt { s.lastPrompt = lp }
-                if s.lastAssistantMessage == nil, let rs = snap.lastResponseSummary { s.lastAssistantMessage = rs }
+                if let lp = snap.lastPrompt { s.lastPrompt = lp }
+                if let rs = snap.lastResponseSummary { s.lastAssistantMessage = rs }
                 if let tok = snap.contextTokens { s.contextTokens = tok }
                 if let win = snap.contextWindow { s.contextWindow = win }
                 if let tok = s.contextTokens, let win = s.contextWindow, win > 0 {
@@ -4146,6 +4450,12 @@ final class ClaudeCodeMonitorService: ObservableObject {
                 self.sessions[sessionId] = s
             }
         }
+        usageTracker.readSessionTotals(sessionId: sessionId, transcriptPath: path, source: .antigravity) { [weak self] totals in
+            guard let self, let totals, var s = self.sessions[sessionId] else { return }
+            s.sessionTokens = totals.total
+            s.sessionBillableTokens = totals.billable
+            self.sessions[sessionId] = s
+        }
     }
 
     func syncAntigravitySummaries() {
@@ -4155,10 +4465,17 @@ final class ClaudeCodeMonitorService: ObservableObject {
             var nextAgyRecent: [ClaudeRecentSession] = []
 
             for summary in summaries {
-                let isActivelyRunning = summary.isRunning || summary.runningSubagents > 0
+                let effectiveModifiedAt = max(summary.lastModifiedAt, summary.transcriptModifiedAt ?? .distantPast)
+                let recentlyTouchedTranscript = summary.transcriptModifiedAt.map { current.timeIntervalSince($0) < 12.0 } ?? false
+                let lastStop = self.agyLastStopAt[summary.id] ?? .distantPast
+                let isActivelyRunning = summary.isRunning
+                    || summary.runningSubagents > 0
+                    || (recentlyTouchedTranscript && effectiveModifiedAt > lastStop.addingTimeInterval(1.0))
+
                 if isActivelyRunning {
                     if let dismissedAt = self.dismissedSessions[summary.id] {
-                        if summary.lastModifiedAt > dismissedAt.addingTimeInterval(1.0) {
+                        let touchedSinceDismiss = summary.transcriptModifiedAt.map { $0 > dismissedAt } ?? false
+                        if effectiveModifiedAt > dismissedAt.addingTimeInterval(1.0) || touchedSinceDismiss {
                             self.dismissedSessions.removeValue(forKey: summary.id)
                         } else {
                             continue
@@ -4174,8 +4491,8 @@ final class ClaudeCodeMonitorService: ObservableObject {
                         state: .working,
                         activity: "Trabalhando no Antigravity…",
                         transcriptPath: summary.transcriptPath,
-                        startedAt: summary.lastModifiedAt,
-                        lastEventAt: summary.lastModifiedAt,
+                        startedAt: effectiveModifiedAt,
+                        lastEventAt: effectiveModifiedAt,
                         subagentsRunning: summary.runningSubagents
                     )
                     session.source = .antigravity
@@ -4187,17 +4504,16 @@ final class ClaudeCodeMonitorService: ObservableObject {
 
                     let hookAge = current.timeIntervalSince(self.agyLastHookAt[summary.id] ?? .distantPast)
                     let hasPending = self.pending.contains(where: { $0.sessionId == summary.id })
-                    let lastStop = self.agyLastStopAt[summary.id] ?? .distantPast
-                    if !hasPending && (hookAge > 2.0 || (session.state != .working && summary.lastModifiedAt > lastStop)) {
+                    if !hasPending && (hookAge > 2.0 || (session.state != .working && effectiveModifiedAt > lastStop)) {
                         session.state = .working
-                        if session.activity == "Aguardando sua instrução" || session.activity == "Conversa iniciada" {
+                        if session.activity == "Aguardando sua instrução" || session.activity == "Conversa iniciada" || session.activity == "Conversa encerrada" {
                             session.activity = summary.runningSubagents > 0
                                 ? "Executando \(summary.runningSubagents) subagente(s)…"
                                 : "Trabalhando no Antigravity…"
                         }
                     }
-                    if summary.lastModifiedAt > session.lastEventAt {
-                        session.lastEventAt = summary.lastModifiedAt
+                    if effectiveModifiedAt > session.lastEventAt {
+                        session.lastEventAt = effectiveModifiedAt
                     }
 
                     self.sessions[summary.id] = session
@@ -4208,7 +4524,7 @@ final class ClaudeCodeMonitorService: ObservableObject {
                         let hasLiveHooks = self.agyHooksConfigured && self.serverStatus.isListening && self.agyLastHookAt[summary.id] != nil
                         let workingGraceSeconds: TimeInterval = hasLiveHooks ? 90.0 : 25.0
                         let eventAge = current.timeIntervalSince(existing.lastEventAt)
-                        let summaryAge = current.timeIntervalSince(summary.lastModifiedAt)
+                        let summaryAge = current.timeIntervalSince(effectiveModifiedAt)
                         if !hasPending && eventAge > workingGraceSeconds && summaryAge > 15.0 {
                             if summaryAge < 15 * 60 {
                                 if existing.state == .working {
@@ -4234,7 +4550,7 @@ final class ClaudeCodeMonitorService: ObservableObject {
                         lastPrompt: cachedPrompt,
                         model: cachedModel,
                         transcriptPath: summary.transcriptPath,
-                        lastActivityAt: summary.lastModifiedAt,
+                        lastActivityAt: effectiveModifiedAt,
                         costUSD: nil
                     ))
                 }
@@ -4269,6 +4585,12 @@ final class ClaudeCodeMonitorService: ObservableObject {
         usageTracker.scan(force: force) { [weak self] usage in
             guard let self else { return }
             self.localUsage = usage
+            for id in self.sessions.keys {
+                if let totals = usage.sessionTotals[id] {
+                    self.sessions[id]?.sessionTokens = totals.total
+                    self.sessions[id]?.sessionBillableTokens = totals.billable
+                }
+            }
             self.isRefreshingUsage = false
         }
     }
@@ -4698,6 +5020,14 @@ final class ClaudeCodeMonitorService: ObservableObject {
         }
         let oneLine = text.replacingOccurrences(of: "\n", with: " ")
         return oneLine.count > 100 ? String(oneLine.prefix(100)) + "…" : oneLine
+    }
+
+    private static func describeActiveTools(_ tools: [ActiveToolCall]) -> String {
+        guard let latest = tools.last else { return "Pensando…" }
+        if tools.count == 1 {
+            return latest.description
+        }
+        return "\(latest.description) (+\(tools.count - 1))"
     }
 
     nonisolated static func describePendingSummary(kind: ClaudePendingKind, toolName: String, input: [String: Any]) -> String {

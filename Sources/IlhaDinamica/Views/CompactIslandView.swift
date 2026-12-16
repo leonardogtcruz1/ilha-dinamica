@@ -24,11 +24,15 @@ struct CompactIslandView: View {
     }
 
     private var showClaudeUrgent: Bool {
-        settings.isTabEnabled(.claudeCode) && claude.attentionCount > 0
+        settings.isTabEnabled(.claudeCode) && claude.urgentCount > 0
     }
 
     private var showClaudeWorking: Bool {
         settings.isTabEnabled(.claudeCode) && claude.workingCount > 0
+    }
+
+    private var showClaudeYourTurn: Bool {
+        settings.isTabEnabled(.claudeCode) && claude.attentionCount > 0 && claude.urgentCount == 0
     }
 
     var body: some View {
@@ -87,9 +91,7 @@ struct CompactIslandView: View {
             }
         } else if showClaudeUrgent {
             let isAgyUrgent = claude.primaryAttentionSession?.source == .antigravity
-            let urgentTint = claude.urgentCount > 0
-                ? Color(red: 1.0, green: 0.44, blue: 0.40)
-                : (isAgyUrgent ? AgentSessionSource.antigravity.color : Color(red: 0.25, green: 0.88, blue: 0.80))
+            let urgentTint = Color(red: 1.0, green: 0.44, blue: 0.40)
             TimelineView(.animation(minimumInterval: 0.14)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let pulse = 0.55 + 0.45 * ((sin(t * 4.2) + 1.0) * 0.5)
@@ -97,9 +99,73 @@ struct CompactIslandView: View {
                     Circle()
                         .stroke(urgentTint.opacity(0.42 * pulse), lineWidth: 1.8)
                         .frame(width: 17, height: 17)
-                    Image(systemName: claude.urgentCount > 0 ? "hand.raised.fill" : (isAgyUrgent ? "sparkles" : "terminal.fill"))
+                    Image(systemName: isAgyUrgent ? "sparkles" : "hand.raised.fill")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(urgentTint)
+                }
+            }
+        } else if showClaudeWorking {
+            let claudeWorking = claude.claudeWorkingCount
+            let agyWorking = claude.agyWorkingCount
+            let gemColor = AgentSessionSource.antigravity.color
+            let claudeColor = AgentSessionSource.claudeCode.color
+
+            TimelineView(.animation(minimumInterval: 0.16)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.55 + 0.45 * ((sin(t * 3.6) + 1.0) * 0.5)
+
+                if claudeWorking > 0 && agyWorking > 0 {
+                    HStack(spacing: 3) {
+                        ZStack {
+                            Circle()
+                                .fill(claudeColor.opacity(0.24))
+                                .frame(width: 14, height: 14)
+                            Circle()
+                                .fill(claudeColor.opacity(pulse))
+                                .frame(width: 6, height: 6)
+                        }
+                        ZStack {
+                            Circle()
+                                .fill(gemColor.opacity(0.24))
+                                .frame(width: 14, height: 14)
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 7.5, weight: .bold))
+                                .foregroundStyle(gemColor.opacity(pulse))
+                        }
+                    }
+                } else if agyWorking > 0 {
+                    ZStack {
+                        Circle()
+                            .fill(gemColor.opacity(0.22))
+                            .frame(width: 18, height: 18)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(gemColor.opacity(pulse))
+                    }
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(claudeColor.opacity(0.22))
+                            .frame(width: 18, height: 18)
+                        Circle()
+                            .fill(Color(red: 0.30, green: 0.90, blue: 0.56).opacity(pulse))
+                            .frame(width: 7.5, height: 7.5)
+                    }
+                }
+            }
+        } else if showClaudeYourTurn {
+            let isAgyTurn = claude.primaryAttentionSession?.source == .antigravity
+            let turnTint = isAgyTurn ? AgentSessionSource.antigravity.color : Color(red: 0.25, green: 0.88, blue: 0.80)
+            TimelineView(.animation(minimumInterval: 0.16)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                let pulse = 0.55 + 0.45 * ((sin(t * 3.2) + 1.0) * 0.5)
+                ZStack {
+                    Circle()
+                        .stroke(turnTint.opacity(0.38 * pulse), lineWidth: 1.6)
+                        .frame(width: 17, height: 17)
+                    Image(systemName: isAgyTurn ? "sparkles" : "terminal.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(turnTint)
                 }
             }
         } else if showMusic {
@@ -147,19 +213,6 @@ struct CompactIslandView: View {
                     .foregroundStyle(pomodoro.phase.accentColor)
             }
             .frame(width: 19, height: 19)
-        } else if showClaudeWorking {
-            TimelineView(.animation(minimumInterval: 0.16)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let pulse = 0.55 + 0.45 * ((sin(t * 3.6) + 1.0) * 0.5)
-                ZStack {
-                    Circle()
-                        .fill(IslandTab.claudeCode.accentColor.opacity(0.22))
-                        .frame(width: 18, height: 18)
-                    Circle()
-                        .fill(Color(red: 0.30, green: 0.90, blue: 0.56).opacity(pulse))
-                        .frame(width: 7.5, height: 7.5)
-                }
-            }
         } else if showBattery {
             Image(systemName: batteryIconName)
                 .font(.system(size: 13, weight: .semibold))
@@ -185,12 +238,9 @@ struct CompactIslandView: View {
                 .foregroundStyle(Color(red: 0.24, green: 0.92, blue: 0.50))
                 .lineLimit(1)
         } else if showClaudeUrgent {
-            let urgentTint = claude.urgentCount > 0
-                ? Color(red: 1.0, green: 0.44, blue: 0.40)
-                : Color(red: 0.25, green: 0.88, blue: 0.80)
-            Text(claude.urgentCount > 0 ? "Ação (\(claude.urgentCount))" : "Sua vez")
+            Text("Ação (\(claude.urgentCount))")
                 .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(urgentTint)
+                .foregroundStyle(Color(red: 1.0, green: 0.44, blue: 0.40))
                 .lineLimit(1)
         } else if showPomodoro {
             Text(pomodoro.formattedRemaining)
@@ -198,16 +248,36 @@ struct CompactIslandView: View {
                 .foregroundStyle(pomodoro.phase.accentColor)
                 .lineLimit(1)
         } else if showClaudeWorking {
-            let workingLabel: String = {
-                let hasClaude = claude.claudeLiveCount > 0
-                let hasAgy = claude.agyLiveCount > 0
-                if hasAgy && !hasClaude { return "\(claude.workingCount) Gemini" }
-                if hasClaude && !hasAgy { return "\(claude.workingCount) Claude" }
-                return "\(claude.workingCount) Agentes"
-            }()
-            Text(workingLabel)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.56))
+            let claudeWorking = claude.claudeWorkingCount
+            let agyWorking = claude.agyWorkingCount
+            if claudeWorking > 0 && agyWorking > 0 {
+                HStack(spacing: 3) {
+                    Text("\(claudeWorking)C")
+                        .foregroundStyle(AgentSessionSource.claudeCode.color)
+                    Text("·")
+                        .foregroundStyle(Color.white.opacity(0.45))
+                    Text("\(agyWorking)G")
+                        .foregroundStyle(AgentSessionSource.antigravity.color)
+                }
+                .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+            } else if agyWorking > 0 {
+                Text("\(agyWorking) Gemini")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(AgentSessionSource.antigravity.color)
+                    .lineLimit(1)
+            } else {
+                Text("\(claudeWorking) Claude")
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Color(red: 0.30, green: 0.90, blue: 0.56))
+                    .lineLimit(1)
+            }
+        } else if showClaudeYourTurn {
+            let isAgyTurn = claude.primaryAttentionSession?.source == .antigravity
+            let turnTint = isAgyTurn ? AgentSessionSource.antigravity.color : Color(red: 0.25, green: 0.88, blue: 0.80)
+            Text("Sua vez")
+                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                .foregroundStyle(turnTint)
                 .lineLimit(1)
         } else if showMusic {
             AudioVisualizerView(
